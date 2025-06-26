@@ -1,0 +1,46 @@
+{
+  "port": 5005,
+  "host": "your-hostname-or-ip",
+  "defaultRoom": "Living Room",
+  "defaultMusicService": "library",  // Options: "library", "apple", "pandora"
+  "announceVolume": 40,
+  
+  "_comment": "Note: Unlike the legacy system, HTTPS/TLS is not supported. Use a reverse proxy (nginx) for SSL termination. Options like securePort, https.pfx, https.key, https.cert are not available.",
+  
+  "auth": {
+    "username": "your-username",
+    "password": "your-password",
+    "rejectUnauthorized": true,
+    "_comment_trustedNetworks": "IPs/networks that bypass auth. Supports CIDR notation.",
+    "trustedNetworks": [
+      "192.168.1.0/24",
+      "10.0.0.0/24",
+      "127.0.0.1"
+    ]
+  },
+  
+  "voicerss": "your-voicerss-api-key",
+  
+  "macSay": {
+    "voice": "Alex",
+    "rate": 175
+  },
+  
+  "pandora": {
+    "username": "your-pandora-username",
+    "password": "your-pandora-password"
+  },
+  
+  "spotify": {
+    "clientId": "your-spotify-client-id",
+    "clientSecret": "your-spotify-client-secret"
+  },
+  
+  "library": {
+    "randomQueueLimit": 50,
+    "reindexInterval": "1 week"
+  },
+  
+  "_comment_tts": "ttsCacheMaxAge is in milliseconds. Default: 86400000 (24 hours)",
+  "ttsCacheMaxAge": 86400000
+}

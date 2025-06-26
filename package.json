@@ -1,0 +1,93 @@
+{
+  "name": "sonos-http-api",
+  "version": "1.0.0",
+  "description": "Modern, fast HTTP API for Sonos speakers with Alexa skill compatibility",
+  "author": "Shane Hartman",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kshartman/sonos-http-api.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kshartman/sonos-http-api/issues"
+  },
+  "homepage": "https://github.com/kshartman/sonos-http-api#readme",
+  "keywords": [
+    "sonos",
+    "sonos-api",
+    "alexa-skill",
+    "home-automation",
+    "smart-home",
+    "typescript",
+    "docker",
+    "sonos-controller",
+    "http-api",
+    "music-streaming"
+  ],
+  "main": "dist/server.js",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node --openssl-legacy-provider dist/server.js",
+    "dev": "NODE_OPTIONS=\"--openssl-legacy-provider\" dotenv -- tsx watch src/server.ts",
+    "dev:log": "NODE_OPTIONS=\"--openssl-legacy-provider\" dotenv -- tsx watch src/server.ts 2>&1 | tee logs/server.log",
+    "lint": "eslint src/",
+    "test": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts",
+    "test:log": "npm run build && bash -c 'NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts \"$@\" 2>&1 | tee logs/test-output.log' --",
+    "test:unit": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- --mock-only",
+    "test:integration": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- integration/**/*-tests.ts",
+    "test:full": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- --full",
+    "test:playback": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- unit/playback-tests.ts integration/playback-tests.ts",
+    "test:volume": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- unit/volume-tests.ts",
+    "test:groups": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- integration/group-tests.ts",
+    "test:coverage": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- --coverage",
+    "test:list": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- --list-tests",
+    "test:id": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts --",
+    "clean": "rm -rf dist",
+    "killall": "pkill -f 'node.*dist/server.js' || pkill -f 'tsx.*src/server.ts' || pkill -f 'tsx watch' || lsof -ti:5005 | xargs kill -9 || true",
+    "version": "node -p \"const v = require('./package.json').version.split('.'); console.log(JSON.stringify({version: require('./package.json').version, major: parseInt(v[0]), minor: parseInt(v[1]), patch: parseInt(v[2])})); ''\"",
+    "version:simple": "node -p \"require('./package.json').version\"",
+    "save-version": "node -e \"const v = require('./package.json').version.split('.'); const versionObj = {version: require('./package.json').version, major: parseInt(v[0]), minor: parseInt(v[1]), patch: parseInt(v[2])}; require('fs').writeFileSync('src/version.ts', 'export const applicationVersion = ' + JSON.stringify(versionObj, null, 2) + ';\\n');\""
+  },
+  "dependencies": {
+    "fast-xml-parser": "^4.3.2",
+    "winston": "^3.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "dotenv": "^16.5.0",
+    "dotenv-cli": "^8.0.0",
+    "eslint": "^8.55.0",
+    "tsx": "^4.6.0",
+    "typescript": "^5.3.0"
+  },
+  "author": "Shane Hartman <shartman@nx.bogometer.com> and Claude (Anthropic)",
+  "contributors": [
+    {
+      "name": "Shane Hartman",
+      "email": "shartman@nx.bogometer.com",
+      "url": "https://github.com/kshartman"
+    },
+    {
+      "name": "Claude",
+      "email": "noreply@anthropic.com",
+      "url": "https://claude.ai"
+    },
+    {
+      "name": "Jimmy Shimizu (jishi)",
+      "url": "https://github.com/jishi",
+      "note": "Original implementation and inspiration"
+    },
+    {
+      "name": "Mark Old (dlom)",
+      "url": "https://github.com/dlom",
+      "note": "Anesidora Pandora API library"
+    }
+  ],
+  "license": "MIT"
+}

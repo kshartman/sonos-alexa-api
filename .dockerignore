@@ -1,0 +1,94 @@
+node_modules
+npm-debug.log
+.env
+.git
+.gitignore
+README.md
+.eslintrc
+.vscode
+coverage
+.nyc_output
+
+# Temp files
+#*
+*#
+*~
+.#*
+.*#
+.DS_Store
+.backup
+.backup/**/*
+.local
+.local/**/*
+.old
+.old/**/*
+.tmp
+.tmp/**/*
+
+# Test and debug files
+/test/
+/debug/
+/test-output*.log
+/test-results/
+/test-reports/
+*.test.json
+*.test.log
+/logs/
+
+# Cache directories
+/cache/
+/music-library-cache/
+/pandora-cache/
+/spotify-cache/
+/test-cache/
+
+# Documentation source
+/apidoc/
+/docs/
+*.md
+
+# Development files
+.eslintrc*
+.prettierrc*
+# tsconfig.json is needed for build
+# *.ts files are needed for build
+# /src/ is needed for build
+
+# Build and CI files
+.github/
+.gitlab-ci.yml
+.travis.yml
+Jenkinsfile
+/scripts/
+
+# Local config overrides
+settings.local.json
+config.local.json
+.env.local
+.env.*.local
+settings-*.json
+config-*.json
+setup-local.sh
+set-version.sh
+tag-version.sh
+test-remote.sh
+build-docker.sh
+run-docker.sh
+push-to-github.sh
+.github-exclude
+docker-compose.public.yml
+API.md
+CONTRIBUTING.md
+LICENSE
+.npmignore
+
+# Backup files
+*.bak
+*.backup
+*.old
+
+# State files
+/.last-run
+/.test-state
+/state/
+*.state.json

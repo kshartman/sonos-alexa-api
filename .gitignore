@@ -44,6 +44,7 @@ settings-*.json
 /tts-cache/
 
 # Environment variables
+.env-*
 .env
 .env.local
 .env.development.local
@@ -165,3 +166,9 @@ settings.local.json
 config.local.json
 .env.local
 .env.*.local
+
+# Homes directory (environment-specific data)
+# Keep the directory and README but ignore all analysis reports
+homes/*/
+!homes/README.md# Draft release notes
+releases/draft-*

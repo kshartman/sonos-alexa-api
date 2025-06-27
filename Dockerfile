@@ -56,8 +56,11 @@ COPY --chown=nodejs:nodejs settings.json* ./
 # Create presets directory
 RUN mkdir -p presets
 
-# Copy preset files
-COPY --chown=nodejs:nodejs presets/*.json ./presets/
+# Copy preset files if they exist (directory might be empty or contain only symlinks)
+# Using a more robust approach to handle missing files
+COPY --chown=nodejs:nodejs presets ./presets-tmp
+RUN find ./presets-tmp -name "*.json" -type f -exec cp {} ./presets/ \; 2>/dev/null || true && \
+    rm -rf ./presets-tmp
 
 # Create runtime directories with proper permissions
 RUN mkdir -p /app/data /app/logs /app/tts-cache /app/music-library-cache && \

@@ -30,16 +30,26 @@ Typical response times:
 ### Docker (Recommended)
 
 ```bash
-# Build the image first
-docker build -t sonos-http-api .
-
-# Then run it
+# Quick start with Docker
 docker run -d \
-  --name sonos-http-api \
+  --name sonos-api \
   --network host \
-  -v ./settings.json:/app/settings.json:ro \
-  sonos-http-api:latest
+  -e DEFAULT_ROOM="Living Room" \
+  kshartman/sonos-alexa-api:latest
+
+# Or using Docker Compose (recommended)
+curl -O https://raw.githubusercontent.com/kshartman/sonos-alexa-api/main/docker-compose.example.yml
+mv docker-compose.example.yml docker-compose.yml
+# Edit docker-compose.yml with your settings
+docker-compose up -d
+
+# View logs
+docker logs -f sonos-api
 ```
+
+**Docker Hub**: [`kshartman/sonos-alexa-api`](https://hub.docker.com/r/kshartman/sonos-alexa-api)
+
+See [DOCKER.md](DOCKER.md) for detailed Docker usage and configuration.
 
 ### Local Development
 
@@ -50,31 +60,118 @@ npm start
 
 ## Configuration
 
-Copy `settings.json.example` to `settings.json` and customize:
+The API can be configured through multiple sources with the following precedence:
+1. Default values
+2. `settings.json` file
+3. Environment variables (highest priority)
+
+### Environment Variables (Recommended)
+
+The `npm start` command now loads `.env` files automatically using dotenv:
+
+```bash
+# Copy example and customize
+cp example.env .env
+# Edit .env with your settings
+```
+
+Key environment variables:
+```bash
+# Server
+PORT=5005
+HOST=0.0.0.0                     # Display name only - server always listens on 0.0.0.0
+TTS_HOST_IP=192.168.1.100        # Your server's IP for TTS (auto-detected if not set)
+
+# Logging & Debug
+LOG_LEVEL=info                    # error, warn, info, debug, trace
+DEBUG_CATEGORIES=api,discovery    # api,discovery,soap,topology,favorites,presets,upnp,sse,all
+
+# Authentication (optional)
+AUTH_USERNAME=admin
+AUTH_PASSWORD=secret
+AUTH_TRUSTED_NETWORKS=192.168.1.0/24
+
+# Defaults
+DEFAULT_ROOM=LivingRoom
+DEFAULT_SERVICE=apple
+CREATE_DEFAULT_PRESETS=false      # Auto-generate presets from favorites
+
+# TTS
+TTS_PROVIDER=google
+TTS_LANG=en-US
+```
+
+See `example.env` for all available options.
+
+### Command Line Overrides
+
+Environment variables can be overridden on the command line:
+
+```bash
+# Override specific settings
+DEBUG_CATEGORIES=api,discovery npm start
+
+# Enable all debug categories (verbose)
+DEBUG_CATEGORIES=all npm start
+
+# Disable all debug categories for fastest startup
+DEBUG_CATEGORIES= npm start
+
+# Enable preset generation temporarily
+CREATE_DEFAULT_PRESETS=true npm start
+```
+
+### Debug Categories
+
+Control log verbosity with DEBUG_CATEGORIES:
+- `api` - API request/response logging (enabled by default)
+- `discovery` - Device discovery details  
+- `soap` - SOAP request/response XML (verbose)
+- `topology` - UPnP topology events
+- `favorites` - Favorite resolution details
+- `presets` - Preset loading and conversion (can be verbose)
+- `upnp` - Raw UPnP event details
+- `sse` - Server-Sent Events for webhooks
+- `all` - Enable all categories
+
+**Note**: The `presets` category can generate hundreds of log lines during startup. It's recommended to enable it only when debugging preset issues.
+
+# Enable all debug categories (verbose)
+DEBUG_CATEGORIES=all npm start
+
+# Disable all debug categories for fastest startup
+DEBUG_CATEGORIES= npm start
+
+# Enable preset generation temporarily
+CREATE_DEFAULT_PRESETS=true npm start
+```
+
+### settings.json (Alternative)
+
+For complex configurations, you can use `settings.json`:
 
 ```json
 {
   "port": 5005,
-  "host": "your-hostname-or-ip",
+  "host": "0.0.0.0",
   "defaultRoom": "Living Room",
-  "defaultMusicService": "library",
+  "defaultService": "apple",
   "announceVolume": 40,
   
   "auth": {
-    "username": "your-username",
-    "password": "your-password",
+    "username": "admin",
+    "password": "secret",
     "rejectUnauthorized": true,
-    "trustedNetworks": [
-      "192.168.1.0/24",
-      "10.0.0.0/24",
-      "127.0.0.1"
-    ]
+    "trustedNetworks": ["192.168.1.0/24"]
   },
   
-  "voicerss": "your-voicerss-api-key",
+  "tts": {
+    "provider": "google",
+    "lang": "en-US"
+  },
   
   "macSay": {
-    "voice": "Alex",
+    "voice": "Samantha",
     "rate": 175
   },
   
@@ -138,7 +235,7 @@ Contributions are welcome! Please read our [Contributing Guidelines](./CONTRIBUT
 # Install dependencies
 npm install
 
-# Run in development mode
+# Run in development mode (forces LOG_LEVEL=debug, DEBUG_CATEGORIES=all)
 npm run dev
 
 # Run tests
@@ -153,59 +250,9 @@ npm run build
 
 ## Deployment
 
-### Docker Compose
+### Docker Deployment
 
-```bash
-# Copy and configure the environment file
-cp .env.example .env
-# Edit .env to set your preferences
-
-# Start the container
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-```
-
-#### Environment Variables
-
-The Docker container supports configuration via `.env` file:
-
-```bash
-# API server port
-PORT=5005
-
-# External preset directory (optional)
-HOST_PRESET_PATH=/path/to/your/presets
-
-# Logging configuration
-LOG_LEVEL=info              # error, warn, info, debug
-LOG_FORMAT=json             # json or simple
-DEBUG_LEVEL=debug           # error, warn, info, debug, wall
-DEBUG_CATEGORIES=api,soap   # soap, topology, discovery, favorites, presets, upnp, api, sse
-```
-
-#### Custom docker-compose.yml
-
-```yaml
-services:
-  sonos-http-api:
-    build: .
-    container_name: sonos-http-api
-    network_mode: host
-    restart: unless-stopped
-    environment:
-      - LOG_LEVEL=${LOG_LEVEL:-info}
-      - DEBUG_CATEGORIES=${DEBUG_CATEGORIES:-}
-    volumes:
-      - ./settings.json:/app/settings.json:ro
-      - ${HOST_PRESET_PATH:-./presets}:/app/presets:ro
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "20m"
-        max-file: "10"
-```
+For detailed Docker deployment instructions, environment variables, and configuration options, see [DOCKER.md](DOCKER.md).
 
 ### Security
 

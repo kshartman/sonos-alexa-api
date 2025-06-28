@@ -1,5 +1,5 @@
 import http, { ServerResponse } from 'http';
-import { readFileSync } from 'fs';
+import os from 'os';
 import { SonosDiscovery } from './discovery.js';
 import { ApiRouter } from './api-router.js';
 import { PresetLoader } from './preset-loader.js';
@@ -8,63 +8,30 @@ import { debugManager } from './utils/debug-manager.js';
 import { DefaultRoomManager } from './utils/default-room-manager.js';
 import { TTSService } from './services/tts-service.js';
 import { applicationVersion } from './version.js';
+import { loadConfiguration } from './utils/config-loader.js';
+import { PresetGenerator } from './utils/preset-generator.js';
 import type { Config, StateChangeEvent } from './types/sonos.js';
 
-// Load configuration
-let config: Config = {
-  port: 5005,
-  logLevel: 'info',
-  presets: {},
-  presetDir: './presets',
-  webhooks: []
-};
+// Load configuration from multiple sources
+const config: Config = loadConfiguration();
 
-// Load config.json if exists
-try {
-  const configFile = readFileSync('./config.json', 'utf-8');
-  config = { ...config, ...JSON.parse(configFile) };
-} catch (error) {
-  logger.info('No config.json found, using defaults');
-}
-
-// Load settings.json if exists (legacy compatibility)
-try {
-  const settingsFile = readFileSync('./settings.json', 'utf-8');
-  const settings = JSON.parse(settingsFile);
-  
-  // Map settings.json fields to config
-  if (settings.port) config.port = settings.port;
-  if (settings.host) config.host = settings.host;
-  if (settings.listenAddress) config.listenAddress = settings.listenAddress;
-  if (settings.defaultRoom) config.defaultRoom = settings.defaultRoom;
-  if (settings.auth) config.auth = settings.auth;
-  if (settings.announceVolume) config.announceVolume = settings.announceVolume;
-  if (settings.voicerss) config.voicerss = settings.voicerss;
-  if (settings.macSay) config.macSay = settings.macSay;
-  if (settings.pandora) config.pandora = settings.pandora;
-  if (settings.spotify) config.spotify = settings.spotify;
-  if (settings.library) config.library = settings.library;
-  
-  logger.info('Loaded settings from settings.json');
-} catch (error) {
-  // settings.json is optional
-}
-
-// Override with environment variables
-config.port = Number(process.env.PORT) || config.port;
-config.logLevel = process.env.LOG_LEVEL || config.logLevel;
-config.defaultRoom = process.env.DEFAULT_ROOM || config.defaultRoom;
+// Environment variables are now handled in config-loader.ts
 
 // Initialize components
 const discovery = new SonosDiscovery();
 // Make discovery globally available for devices to access subscriber
-(global as any).discovery = discovery;
+declare global {
+  // eslint-disable-next-line no-var
+  var discovery: SonosDiscovery | undefined;
+}
+global.discovery = discovery;
 
 // Create the router first (we'll need it for the callback)
 const defaultRoomManager = new DefaultRoomManager(config.dataDir || './data', config.defaultRoom || '', config.defaultMusicService || 'library');
 const ttsService = new TTSService(config);
 
 // Create a temporary router variable that will be initialized later
+// eslint-disable-next-line prefer-const
 let router: ApiRouter;
 
 // Create preset loader with callback to update startup info
@@ -112,7 +79,7 @@ discovery.on('device-state-change', (device, state, previousState) => {
     // Skip invalid URLs
     try {
       new URL(webhook.url);
-    } catch (err) {
+    } catch (_err) {
       return;
     }
     
@@ -124,7 +91,12 @@ discovery.on('device-state-change', (device, state, previousState) => {
       },
       body: JSON.stringify(event)
     }).catch(err => {
-      const errorMsg = (err as any).cause?.code || (err as Error).message;
+      let errorMsg = 'Unknown error';
+      if (err instanceof Error) {
+        // Check for Node.js system errors with cause
+        const cause = (err as Error & { cause?: { code?: string } }).cause;
+        errorMsg = cause?.code || err.message;
+      }
       logger.error(`Webhook error for ${webhook.url}:`, errorMsg);
     });
   });
@@ -159,7 +131,7 @@ discovery.on('content-update', (deviceId, containerUpdateIDs) => {
     try {
       client.write(sseData);
       return true;
-    } catch (err) {
+    } catch (_err) {
       return false;
     }
   });
@@ -183,7 +155,7 @@ discovery.on('topology-change', (_zones) => {
     try {
       client.write(sseData);
       return true;
-    } catch (err) {
+    } catch (_err) {
       return false;
     }
   });
@@ -204,7 +176,7 @@ discovery.on('track-change', (trackEvent) => {
     try {
       client.write(sseData);
       return true;
-    } catch (err) {
+    } catch (_err) {
       return false;
     }
   });
@@ -302,6 +274,12 @@ process.on('SIGINT', shutdown);
 // Start server
 async function start(): Promise<void> {
   try {
+    // Always show startup message regardless of log level
+    const hostname = os.hostname();
+    logger.always(`🎵 Sonos Alexa API v${applicationVersion.version} starting...`);
+    logger.always(`🖥️  Host: ${hostname}`);
+    logger.always(`🌐 Address: ${config.host || '0.0.0.0'}:${config.port}`);
+    
     // Load default room settings
     await defaultRoomManager.load();
     
@@ -311,10 +289,44 @@ async function start(): Promise<void> {
     // Start discovery first
     await discovery.start();
     
+    // Show detected IP for TTS after discovery starts
+    const ttsHostIp = process.env.TTS_HOST_IP;
+    if (!ttsHostIp) {
+      // Wait a moment for discovery to find devices
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const detectedIp = discovery.getLocalIP();
+      logger.always(`🎤 TTS IP: ${detectedIp || 'Unable to detect'} (auto-detected)`);
+      if (!detectedIp) {
+        logger.warn('Could not detect local IP - TTS may not work correctly');
+        logger.info('Set TTS_HOST_IP environment variable to fix this');
+      }
+    } else {
+      logger.always(`🎤 TTS IP: ${ttsHostIp} (configured)`);
+    }
+    
     // Wait a bit for device discovery, then load presets
     setTimeout(async () => {
       debugManager.debug('presets', 'Loading presets with favorite resolution...');
       await presetLoader.init();
+      
+      // Get all loaded presets for tracking
+      const allLoadedPresets = { ...config.presets, ...presetLoader.getAllPresets() };
+      
+      // Generate default presets if enabled
+      const defaultRoom = defaultRoomManager.getRoom();
+      logger.info(`CREATE_DEFAULT_PRESETS: ${config.createDefaultPresets}, Default Room: ${defaultRoom}`);
+      if (config.createDefaultPresets && defaultRoom) {
+        const devices = discovery.getAllDevices();
+        const device = devices.find(d => d.roomName === defaultRoom) || devices[0];
+        if (device) {
+          const generator = new PresetGenerator(allLoadedPresets);
+          await generator.generateDefaultPresets(device, defaultRoom);
+          
+          // Reload presets to include generated ones
+          await presetLoader.init();
+        }
+      }
+      
       const totalPresets = Object.keys(config.presets).length + Object.keys(presetLoader.getAllPresets()).length;
       
       // Startup status summary
@@ -322,6 +334,14 @@ async function start(): Promise<void> {
       const zones = discovery.getZones();
       const hasTopologyData = zones.length > 0;
       
+      // Always show minimal summary
+      logger.always(`🔊 Discovered ${devices.length} Sonos device${devices.length !== 1 ? 's' : ''}`);
+      if (devices.length > 0) {
+        const deviceNames = devices.map(d => d.roomName).sort().join(', ');
+        logger.always(`   Rooms: ${deviceNames}`);
+      }
+      
+      // Show detailed summary only if log level allows
       logger.info('═══════════════════════════════════════');
       logger.info(`🎵 Sonos Alexa API Version ${applicationVersion.version}`);
       logger.info('═══════════════════════════════════════');
@@ -387,10 +407,11 @@ async function start(): Promise<void> {
       });
     }, 2000); // Wait 2 seconds for initial device discovery
     
-    // Start HTTP server
-    const listenAddress = config.listenAddress || '0.0.0.0';
-    server.listen(config.port, listenAddress, () => {
-      debugManager.debug('api', `HTTP server started on ${listenAddress}:${config.port}`);
+    // Start HTTP server - always listen on all interfaces
+    server.listen(config.port, '0.0.0.0', () => {
+      // Always show this message regardless of log level
+      logger.always(`✅ Server ready at http://0.0.0.0:${config.port}`);
+      debugManager.debug('api', 'HTTP server started on all interfaces');
     });
     
     server.on('error', (err: NodeJS.ErrnoException) => {

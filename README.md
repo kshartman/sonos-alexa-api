@@ -85,6 +85,8 @@ TTS_HOST_IP=192.168.1.100        # Optional - auto-detected if not set
 # Logging & Debug
 LOG_LEVEL=info                    # error, warn, info, debug, trace
 DEBUG_CATEGORIES=api,discovery    # api,discovery,soap,topology,favorites,presets,upnp,sse,all
+NODE_ENV=development              # development or production
+LOGGER=winston                    # winston or pino
 
 # Authentication (optional)
 AUTH_USERNAME=admin
@@ -284,7 +286,7 @@ The API supports optional HTTP Basic Authentication with trusted network bypass:
 3. Requests from trusted networks bypass authentication
 4. All other requests require authentication
 
-For HTTPS, use a reverse proxy like nginx, Caddy, or HAProxy.
+For HTTPS, use a reverse proxy like nginx, Apache, Caddy, or HAProxy. See [deploy/](deploy/) for example nginx and Apache configurations.
 
 ## Troubleshooting
 

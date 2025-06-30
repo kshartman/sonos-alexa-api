@@ -31,6 +31,8 @@ export class ApiRouter {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private startupInfo: any = { // ANY IS CORRECT: startup info contains dynamic properties added at runtime
     timestamp: new Date().toISOString(),
+    version: '',
+    config: {},
     presets: {},
     musicLibrary: {},
     devices: {},
@@ -46,6 +48,10 @@ export class ApiRouter {
     this.appleMusicService = new AppleMusicService();
     this.accountService = new AccountService();
     this.servicesCache = new ServicesCache(discovery);
+    
+    // Add version and config to startup info
+    this.startupInfo.version = config.version;
+    this.startupInfo.config = config;
     
     this.registerRoutes();
   }
@@ -224,6 +230,7 @@ export class ApiRouter {
     this.routes.set('GET /debug/enable-all', this.enableAllDebug.bind(this));
     this.routes.set('GET /debug/disable-all', this.disableAllDebug.bind(this));
     this.routes.set('GET /debug/startup', this.getStartupInfo.bind(this));
+    this.routes.set('GET /debug/startup/config', this.getStartupConfig.bind(this));
     
     // Settings route
     this.routes.set('GET /settings', this.getSettings.bind(this));
@@ -289,6 +296,12 @@ export class ApiRouter {
           const authHeader = req.headers.authorization;
           
           if (!authHeader || !authHeader.startsWith('Basic ')) {
+            const clientIp = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket.remoteAddress;
+            debugManager.warn('api', 'Authentication failed', {
+              ip: clientIp,
+              auth: 'missing',
+              path: path
+            });
             res.statusCode = 401;
             res.setHeader('WWW-Authenticate', 'Basic realm="Sonos API"');
             res.end(JSON.stringify({ status: 'error', error: 'Authentication required' }));
@@ -297,6 +310,12 @@ export class ApiRouter {
         
           const base64Credentials = authHeader.split(' ')[1];
           if (!base64Credentials) {
+            const clientIp = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket.remoteAddress;
+            debugManager.warn('api', 'Authentication failed', {
+              ip: clientIp,
+              auth: 'invalid-header',
+              path: path
+            });
             res.statusCode = 401;
             res.end(JSON.stringify({ status: 'error', error: 'Invalid authorization header' }));
             return;
@@ -305,6 +324,13 @@ export class ApiRouter {
           const [username, password] = credentials.split(':');
         
           if (username !== this.config.auth.username || password !== this.config.auth.password) {
+            const clientIp = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket.remoteAddress;
+            debugManager.warn('api', 'Authentication failed', {
+              ip: clientIp,
+              user: username,
+              auth: 'invalid-credentials',
+              path: path
+            });
             res.statusCode = 401;
             res.end(JSON.stringify({ status: 'error', error: 'Invalid credentials' }));
             return;
@@ -332,7 +358,7 @@ export class ApiRouter {
         error: getErrorMessage(error) || 'Internal server error'
       };
       
-      if (process.env.NODE_ENV === 'development' && error instanceof Error && error.stack) {
+      if (this.config.isDevelopment && error instanceof Error && error.stack) {
         errorResponse.stack = error.stack;
       }
       
@@ -1407,6 +1433,13 @@ export class ApiRouter {
     };
   }
   
+  private async getStartupConfig(): Promise<ApiResponse> {
+    return {
+      status: 200,
+      body: this.startupInfo.config
+    };
+  }
+  
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   updateStartupInfo(category: string, data: any): void { // ANY IS CORRECT: data can be any type of startup information
     this.startupInfo[category] = {
@@ -2166,10 +2199,10 @@ export class ApiRouter {
     let ttsHost: string;
     
     // For Docker with host networking, we need the actual host IP
-    if (process.env.TTS_HOST_IP) {
+    if (this.config.ttsHostIp) {
       // User can specify the host IP via environment variable
-      ttsHost = process.env.TTS_HOST_IP;
-      logger.debug(`Using TTS_HOST_IP from environment: ${ttsHost}`);
+      ttsHost = this.config.ttsHostIp;
+      logger.debug(`Using TTS_HOST_IP from configuration: ${ttsHost}`);
     } else if (this.config.host === 'localhost' || this.config.host === '127.0.0.1' || this.config.host === '0.0.0.0') {
       // For local development, auto-detect the IP
       const detectedIP = this.discovery.getLocalIP();

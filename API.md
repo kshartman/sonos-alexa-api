@@ -34,11 +34,113 @@ GET /health
 ```
 Returns server health status and device count.
 
+### Get Device Information
+```
+GET /devices
+```
+Returns all devices with model information and pairing status.
+
+```
+GET /devices/id/{deviceId}
+```
+Returns specific device by ID (with or without uuid: prefix).
+
+```
+GET /devices/room/{roomName}
+```
+Returns all devices in a specific room (useful for stereo pairs).
+
+Example response:
+```json
+[
+  {
+    "room": "BedroomSpeakers",
+    "name": "BedroomSpeakers",
+    "id": "uuid:RINCON_F0F6C1AF852C01400",
+    "model": "Sonos Era 100",
+    "ip": "192.168.4.76",
+    "paired": {
+      "role": "left",
+      "groupId": "BedroomSpeakers:stereopair"
+    }
+  }
+]
+```
+
 ### Get Settings
 ```
 GET /settings
 ```
 Returns current server settings (sanitized).
+
+### Get Music Services
+```
+GET /services
+```
+Returns all available music services configured in the Sonos system. Results are cached for 24 hours.
+
+Example response:
+```json
+{
+  "254": {
+    "id": 254,
+    "name": "TuneIn",
+    "internalName": "TuneIn",
+    "uri": "https://legato.radiotime.com/Radio.asmx",
+    "type": "tunein",
+    "isTuneIn": true,
+    "isPersonalized": false
+  },
+  "9223": {
+    "id": 9223,
+    "name": "HEARTS of SPACE",
+    "type": "unknown",
+    "isTuneIn": false,
+    "isPersonalized": false
+  }
+}
+```
+
+### Refresh Music Services
+```
+GET /services/refresh
+```
+Manually refresh the services cache. Returns refresh status.
+
+Example response:
+```json
+{
+  "message": "Services cache refreshed successfully",
+  "serviceCount": 101,
+  "lastRefresh": "2025-06-30T08:03:31.670Z"
+}
+```
+
+## Music Library
+
+### Get Library Status
+```
+GET /library/index
+```
+Returns indexing status and metadata including track counts.
+
+### Refresh Library Index
+```
+GET /library/refresh
+```
+Triggers a manual re-index of the music library.
+
+### Get Library Summary
+```
+GET /library/summary
+```
+Returns library overview with top artists and albums by track count.
+
+### Get Detailed Library Data
+```
+GET /library/detailed
+```
+Returns complete track, artist, and album data. Warning: Can be a large response.
 
 ## Room Control
 
@@ -256,4 +358,9 @@ curl http://localhost:5005/Kitchen/join/Living%20Room
 ### Text-to-Speech announcement
 ```bash
 curl http://localhost:5005/Living%20Room/say/Dinner%20is%20ready/40
+```
+
+### Get music library summary
+```bash
+curl http://localhost:5005/library/summary
 ```

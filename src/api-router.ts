@@ -3,6 +3,8 @@ import logger from './utils/logger.js';
 import { getClientIp, isIpTrusted } from './utils/network-utils.js';
 import { getErrorMessage, getErrorStatus, errorMessageIncludes } from './utils/error-helper.js';
 import type { SonosDiscovery } from './discovery.js';
+import type { SonosDevice } from './sonos-device.js';
+import type { ZoneGroup } from './topology-manager.js';
 import type { PresetLoader } from './preset-loader.js';
 import type { DefaultRoomManager } from './utils/default-room-manager.js';
 import type { TTSService } from './services/tts-service.js';
@@ -11,6 +13,7 @@ import { AccountService } from './services/account-service.js';
 import { MusicLibraryCache } from './services/music-library-cache.js';
 import type { Config, ApiResponse, RouteParams, ErrorResponse, SuccessResponse, MusicSearchSuccessResponse, BrowseItem } from './types/sonos.js';
 import { debugManager, type DebugCategories, type LogLevel } from './utils/debug-manager.js';
+import { ServicesCache } from './utils/services-cache.js';
 
 type RouteHandler = (params: RouteParams, queryParams?: URLSearchParams) => Promise<ApiResponse>;
 
@@ -23,6 +26,7 @@ export class ApiRouter {
   private appleMusicService: AppleMusicService;
   private accountService: AccountService;
   private musicLibraryCache?: MusicLibraryCache;
+  private servicesCache: ServicesCache;
   private routes = new Map<string, RouteHandler>();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private startupInfo: any = { // ANY IS CORRECT: startup info contains dynamic properties added at runtime
@@ -41,8 +45,25 @@ export class ApiRouter {
     this.ttsService = ttsService!;
     this.appleMusicService = new AppleMusicService();
     this.accountService = new AccountService();
+    this.servicesCache = new ServicesCache(discovery);
     
     this.registerRoutes();
+  }
+
+  async initialize(): Promise<void> {
+    // Initialize services cache
+    try {
+      await this.servicesCache.initialize();
+      this.updateStartupInfo('services', this.servicesCache.getStatus());
+    } catch (error) {
+      logger.error('Failed to initialize services cache:', error);
+      this.updateStartupInfo('errors', {
+        servicesCache: (error as Error).message
+      });
+    }
+    
+    // Initialize music library
+    await this.initializeMusicLibrary();
   }
 
   async initializeMusicLibrary(): Promise<void> {
@@ -94,13 +115,23 @@ export class ApiRouter {
     return this.musicLibraryCache;
   }
 
+  destroy(): void {
+    this.servicesCache.destroy();
+    logger.info('Services cache cleaned up');
+  }
+
   private registerRoutes(): void {
     // System routes
     this.routes.set('GET /zones', this.getZones.bind(this));
+    this.routes.set('GET /devices', this.getDevices.bind(this));
+    this.routes.set('GET /devices/id/{id}', this.getDeviceById.bind(this));
+    this.routes.set('GET /devices/room/{room}', this.getDevicesByRoom.bind(this));
     this.routes.set('GET /state', this.getState.bind(this));
     this.routes.set('GET /health', this.getHealth.bind(this));
     this.routes.set('GET /presets', this.getPresets.bind(this));
-    this.routes.set('GET /presets/detailed', this.getPresets.bind(this));
+    this.routes.set('GET /services', this.getServices.bind(this));
+    this.routes.set('GET /services/refresh', this.refreshServices.bind(this));
+    this.routes.set('GET /presets/{detailed}', this.getPresets.bind(this));
 
     // Room-specific routes
     this.routes.set('GET /{room}/state', this.getRoomState.bind(this));
@@ -128,15 +159,15 @@ export class ApiRouter {
 
     // Favorites routes
     this.routes.set('GET /{room}/favorites', this.getFavorites.bind(this));
-    this.routes.set('GET /{room}/favorites/detailed', this.getFavorites.bind(this));
+    this.routes.set('GET /{room}/favorites/{detailed}', this.getFavorites.bind(this));
     this.routes.set('GET /{room}/favourites', this.getFavorites.bind(this)); // British spelling
-    this.routes.set('GET /{room}/favourites/detailed', this.getFavorites.bind(this)); // British spelling
+    this.routes.set('GET /{room}/favourites/{detailed}', this.getFavorites.bind(this)); // British spelling
     this.routes.set('GET /{room}/favorite/{name}', this.playFavorite.bind(this));
     this.routes.set('GET /{room}/favourite/{name}', this.playFavorite.bind(this)); // British spelling
 
     // Playlists routes
     this.routes.set('GET /{room}/playlists', this.getPlaylists.bind(this));
-    this.routes.set('GET /{room}/playlists/detailed', this.getPlaylists.bind(this));
+    this.routes.set('GET /{room}/playlists/{detailed}', this.getPlaylists.bind(this));
     this.routes.set('GET /{room}/playlist/{name}', this.playPlaylist.bind(this));
 
     // Apple Music routes
@@ -148,6 +179,8 @@ export class ApiRouter {
     this.routes.set('GET /{room}/musicsearch/library/album/{query}', this.musicLibrarySearchAlbum.bind(this));
     this.routes.set('GET /library/index', this.getMusicLibraryStatus.bind(this));
     this.routes.set('GET /library/refresh', this.refreshMusicLibrary.bind(this));
+    this.routes.set('GET /library/summary', this.getMusicLibrarySummary.bind(this));
+    this.routes.set('GET /library/detailed', this.getMusicLibraryDetailed.bind(this));
 
     // Music search routes (for Alexa compatibility)
     this.routes.set('GET /{room}/musicsearch/{service}/album/{name}', this.musicSearchAlbum.bind(this));
@@ -423,6 +456,204 @@ export class ApiRouter {
         uptime: process.uptime()
       }
     };
+  }
+
+  private async getServices(): Promise<ApiResponse> {
+    try {
+      const services = await this.servicesCache.getServices();
+      return { 
+        status: 200, 
+        body: services
+      };
+    } catch (error) {
+      logger.error('Failed to get services:', error);
+      return { 
+        status: 500, 
+        body: { 
+          error: 'Failed to get services', 
+          message: error instanceof Error ? error.message : 'Unknown error' 
+        } 
+      };
+    }
+  }
+
+  private async refreshServices(): Promise<ApiResponse> {
+    try {
+      await this.servicesCache.refresh();
+      const status = this.servicesCache.getStatus();
+      
+      return { 
+        status: 200, 
+        body: {
+          message: 'Services cache refreshed successfully',
+          serviceCount: status.serviceCount,
+          lastRefresh: status.lastRefresh
+        }
+      };
+    } catch (error) {
+      logger.error('Failed to refresh services:', error);
+      return { 
+        status: 500, 
+        body: { 
+          error: 'Failed to refresh services', 
+          message: error instanceof Error ? error.message : 'Unknown error' 
+        } 
+      };
+    }
+  }
+
+
+  private parseStereoRole(device: SonosDevice, channelMapSet?: string): { role: string; groupId: string } | undefined {
+    if (!channelMapSet) return undefined;
+    
+    // Format: "UUID1:LF,LF;UUID2:RF,RF" or with subwoofer "UUID1:LF,LF;UUID2:RF,RF;UUID3:SW,SW"
+    // Parse each UUID:role pair
+    const pairs = channelMapSet.split(';');
+    for (const pair of pairs) {
+      const [uuid, roles] = pair.split(':');
+      if (!uuid || !roles) continue;
+      // Check if this device's UUID matches (handle with/without uuid: prefix)
+      const deviceUuid = device.id.replace('uuid:', '');
+      const pairUuid = uuid.replace('uuid:', '');
+      if (pairUuid === deviceUuid || `RINCON_${pairUuid}` === deviceUuid) {
+        // Determine the role based on channel mapping
+        const roleUpper = roles ? roles.toUpperCase() : '';
+        
+        // Main stereo pair roles
+        if (roleUpper.includes('LF')) {
+          return { role: 'left', groupId: `${device.roomName}:stereopair` };
+        } else if (roleUpper.includes('RF')) {
+          return { role: 'right', groupId: `${device.roomName}:stereopair` };
+        }
+        // Surround sound roles
+        else if (roleUpper.includes('LR')) {
+          return { role: 'surround-left', groupId: `${device.roomName}:surround` };
+        } else if (roleUpper.includes('RR')) {
+          return { role: 'surround-right', groupId: `${device.roomName}:surround` };
+        }
+        // Center/Soundbar
+        else if (roleUpper.includes('C') && !roleUpper.includes('RC')) {
+          return { role: 'center', groupId: `${device.roomName}:surround` };
+        }
+        // Subwoofer variations
+        else if (roleUpper.includes('SW') || roleUpper.includes('SUB') || roleUpper.includes('LFE')) {
+          return { role: 'subwoofer', groupId: `${device.roomName}:surround` };
+        }
+        // Height/Atmos speakers
+        else if (roleUpper.includes('H')) {
+          return { role: 'height', groupId: `${device.roomName}:surround` };
+        }
+        // Mix-down (rare)
+        else if (roleUpper.includes('MX')) {
+          return { role: 'mix', groupId: `${device.roomName}:surround` };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  private async getDevices(): Promise<ApiResponse> {
+    const devices = Array.from(this.discovery.devices.values());
+    const topology = this.discovery.topologyManager.getZones();
+    
+    const deviceInfo = devices.map(device => {
+      // Find the zone this device belongs to
+      const zone = topology.find((z: ZoneGroup) => z.members.some((m: SonosDevice) => m.id === device.id));
+      const memberDetails = zone?.memberDetails?.find((m: { uuid: string; roomName: string; channelMapSet?: string }) => 
+        m.uuid === device.id || m.uuid === device.id.replace('uuid:', '')
+      );
+      
+      // Parse stereo pair info from channelMapSet
+      const pairedInfo = this.parseStereoRole(device, memberDetails?.channelMapSet);
+      
+      return {
+        room: device.roomName,
+        name: device.roomName,
+        id: device.id,
+        model: device.modelName,
+        ip: device.ip,
+        ...(pairedInfo && { paired: pairedInfo })
+      };
+    });
+    
+    return { status: 200, body: deviceInfo };
+  }
+
+  private async getDeviceById({ id }: RouteParams): Promise<ApiResponse> {
+    if (!id) {
+      return { status: 400, body: { status: 'error', error: 'Device ID is required' } };
+    }
+    
+    // Try with and without uuid: prefix
+    let device = this.discovery.devices.get(id);
+    if (!device && !id.startsWith('uuid:')) {
+      device = this.discovery.devices.get(`uuid:${id}`);
+    }
+    if (!device && id.startsWith('uuid:')) {
+      device = this.discovery.devices.get(id.replace('uuid:', ''));
+    }
+    
+    if (!device) {
+      return { status: 404, body: { status: 'error', error: 'Device not found' } };
+    }
+    
+    // Get topology info for this device
+    const topology = this.discovery.topologyManager.getZones();
+    const zone = topology.find((z: ZoneGroup) => z.members.some((m: SonosDevice) => m.id === device.id));
+    const memberDetails = zone?.memberDetails?.find(m => 
+      m.uuid === device.id || m.uuid === device.id.replace('uuid:', '')
+    );
+    
+    // Parse stereo pair info
+    const pairedInfo = this.parseStereoRole(device, memberDetails?.channelMapSet);
+    
+    return {
+      status: 200,
+      body: {
+        room: device.roomName,
+        name: device.roomName,
+        id: device.id,
+        model: device.modelName,
+        ip: device.ip,
+        ...(pairedInfo && { paired: pairedInfo })
+      }
+    };
+  }
+
+  private async getDevicesByRoom({ room }: RouteParams): Promise<ApiResponse> {
+    if (!room) {
+      return { status: 400, body: { status: 'error', error: 'Room name is required' } };
+    }
+    
+    const devices = Array.from(this.discovery.devices.values()).filter(
+      device => device.roomName.toLowerCase() === room.toLowerCase()
+    );
+    
+    if (devices.length === 0) {
+      return { status: 404, body: { status: 'error', error: 'Room not found' } };
+    }
+    
+    const topology = this.discovery.topologyManager.getZones();
+    
+    const deviceInfo = devices.map(device => {
+      const zone = topology.find((z: ZoneGroup) => z.members.some((m: SonosDevice) => m.id === device.id));
+      const memberDetails = zone?.memberDetails?.find((m: { uuid: string; roomName: string; channelMapSet?: string }) => 
+        m.uuid === device.id || m.uuid === device.id.replace('uuid:', '')
+      );
+      
+      const pairedInfo = this.parseStereoRole(device, memberDetails?.channelMapSet);
+      
+      return {
+        room: device.roomName,
+        name: device.roomName,
+        id: device.id,
+        model: device.modelName,
+        ip: device.ip,
+        ...(pairedInfo && { paired: pairedInfo })
+      };
+    });
+    
+    return { status: 200, body: deviceInfo };
   }
 
   private async getPresets(params: RouteParams, _queryParams?: URLSearchParams): Promise<ApiResponse> {
@@ -1488,6 +1719,45 @@ export class ApiRouter {
     }
     
     return { status: 200, body: { status: 'success' } };
+  }
+  
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async getMusicLibrarySummary(): Promise<ApiResponse<any>> { // ANY IS CORRECT: returns summary object
+    if (!this.musicLibraryCache) {
+      return { status: 200, body: { status: 'not initialized' } };
+    }
+    
+    const summary = this.musicLibraryCache.getSummary();
+    const status = this.musicLibraryCache.getStatus();
+    
+    return { 
+      status: 200, 
+      body: {
+        ...summary,
+        lastUpdated: status.metadata?.lastUpdated,
+        isIndexing: status.isIndexing,
+        indexingProgress: status.progress
+      }
+    };
+  }
+  
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async getMusicLibraryDetailed(): Promise<ApiResponse<any>> { // ANY IS CORRECT: returns detailed library data
+    if (!this.musicLibraryCache) {
+      return { status: 200, body: { status: 'not initialized', tracks: [], artists: [], albums: [] } };
+    }
+    
+    const detailedData = this.musicLibraryCache.getDetailedData();
+    const status = this.musicLibraryCache.getStatus();
+    
+    return { 
+      status: 200, 
+      body: {
+        ...detailedData,
+        metadata: status.metadata,
+        isIndexing: status.isIndexing
+      }
+    };
   }
   
   // Service-specific endpoints

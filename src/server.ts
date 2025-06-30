@@ -21,7 +21,6 @@ const config: Config = loadConfiguration();
 const discovery = new SonosDiscovery();
 // Make discovery globally available for devices to access subscriber
 declare global {
-  // eslint-disable-next-line no-var
   var discovery: SonosDiscovery | undefined;
 }
 global.discovery = discovery;
@@ -31,7 +30,6 @@ const defaultRoomManager = new DefaultRoomManager(config.dataDir || './data', co
 const ttsService = new TTSService(config);
 
 // Create a temporary router variable that will be initialized later
-// eslint-disable-next-line prefer-const
 let router: ApiRouter;
 
 // Create preset loader with callback to update startup info
@@ -257,6 +255,9 @@ async function shutdown(): Promise<void> {
     logger.info('Music library cache cleaned up');
   }
   
+  // Clean up services cache
+  router.destroy();
+  
   // Clean up TTS service
   ttsService.destroy();
   logger.info('TTS service cleaned up');
@@ -394,7 +395,7 @@ async function start(): Promise<void> {
       
       // Initialize music library cache in the background
       logger.info('📚 Initializing music library cache...');
-      router.initializeMusicLibrary().then(() => {
+      router.initialize().then(() => {
         // Get cache status to show counts
         const cacheStatus = router.getMusicLibraryCacheStatus();
         if (cacheStatus && cacheStatus.metadata) {

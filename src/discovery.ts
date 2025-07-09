@@ -5,10 +5,12 @@ import os from 'os';
 import { XMLParser } from 'fast-xml-parser';
 import logger from './utils/logger.js';
 import { debugManager } from './utils/debug-manager.js';
+import { scheduler } from './utils/scheduler.js';
 import { SonosDevice } from './sonos-device.js';
 import { UPnPSubscriber } from './upnp/subscriber.js';
 import { TopologyManager } from './topology-manager.js';
-import type { DeviceInfo, Zone, SonosState, SonosTrack } from './types/sonos.js';
+import { EventManager } from './utils/event-manager.js';
+import type { DeviceInfo, Zone, SonosState } from './types/sonos.js';
 import type { ZoneGroup } from './topology-manager.js';
 
 const SSDP_ADDRESS = '239.255.255.250';
@@ -18,18 +20,21 @@ const SONOS_URN = 'urn:schemas-upnp-org:device:ZonePlayer:1';
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export declare interface SonosDiscovery {
   on(event: 'device-found', listener: (device: SonosDevice) => void): this;
-  on(event: 'device-state-change', listener: (device: SonosDevice, state: SonosState, previousState?: Partial<SonosState>) => void): this;
   on(event: 'topology-change', listener: (zones: ZoneGroup[]) => void): this;
   on(event: 'content-update', listener: (deviceId: string, containerUpdateIDs: string) => void): this;
-  on(event: 'track-change', listener: (event: { deviceId: string; roomName: string; previousTrack: SonosTrack | null; currentTrack: SonosTrack | null; timestamp: number }) => void): this;
 }
 
+/**
+ * Service that discovers Sonos devices on the network using SSDP.
+ * Manages device lifecycle, tracks topology changes, and handles UPnP subscriptions.
+ * Emits events for device discovery, state changes, and topology updates.
+ */
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging, no-redeclare
 export class SonosDiscovery extends EventEmitter {
   public readonly devices = new Map<string, SonosDevice>();
-  private socket?: dgram.Socket;
+  private socket?: dgram.Socket | undefined;
   private xmlParser: XMLParser;
-  private searchInterval?: NodeJS.Timeout;
+  private readonly SEARCH_TASK_ID = 'discovery-search';
   private subscriber?: UPnPSubscriber;
   public topologyManager: TopologyManager;
   private topologyDevices = new Set<string>();  // Track which devices we've subscribed to for topology
@@ -52,9 +57,24 @@ export class SonosDiscovery extends EventEmitter {
     // Forward topology events
     this.topologyManager.on('topology-change', (event) => {
       this.emit('topology-change', event.zones);
+      // Update EventManager's group cache when topology changes
+      const eventManager = EventManager.getInstance();
+      eventManager.updateGroupMembersCache();
+    });
+    
+    // Listen for devices that need resubscription
+    const eventManager = EventManager.getInstance();
+    eventManager.setDiscovery(this);
+    eventManager.on('devices-need-resubscribe', (deviceIds: string[]) => {
+      logger.debug(`Discovery: ${deviceIds.length} devices need resubscription`);
+      this.handleStaleDevices(deviceIds);
     });
   }
 
+  /**
+   * Starts the discovery service.
+   * Begins listening for SSDP announcements and sends periodic search requests.
+   */
   async start(): Promise<void> {
     // Start UPnP subscriber first
     await this.subscriber!.start();
@@ -76,16 +96,17 @@ export class SonosDiscovery extends EventEmitter {
     this.search();
     
     // Periodic search every 30 seconds
-    this.searchInterval = setInterval(() => this.search(), 30000);
+    scheduler.scheduleInterval(this.SEARCH_TASK_ID, () => this.search(), 30000, { unref: true });
     
     // No longer needed - we subscribe to topology on every device
   }
 
+  /**
+   * Stops the discovery service and cleans up resources.
+   * Unsubscribes from all devices and closes the UDP socket.
+   */
   stop(): void {
-    if (this.searchInterval) {
-      clearInterval(this.searchInterval);
-      this.searchInterval = undefined;
-    }
+    scheduler.clearTask(this.SEARCH_TASK_ID);
     
     if (this.socket) {
       this.socket.close();
@@ -95,8 +116,10 @@ export class SonosDiscovery extends EventEmitter {
     // Stop UPnP subscriber
     this.subscriber?.stop();
     
-    // Unsubscribe from all devices
+    // Unregister all devices from EventManager
+    const eventManager = EventManager.getInstance();
     for (const device of this.devices.values()) {
+      eventManager.unregisterDevice(device.id);
       device.unsubscribe();
     }
     
@@ -104,6 +127,10 @@ export class SonosDiscovery extends EventEmitter {
     debugManager.info('discovery', 'Discovery stopped');
   }
 
+  /**
+   * Sends an SSDP M-SEARCH request to discover Sonos devices.
+   * Devices respond with their location URLs.
+   */
   private search(): void {
     if (!this.socket) return;
 
@@ -150,7 +177,7 @@ export class SonosDiscovery extends EventEmitter {
         
         // Extract IP from location URL
         const locationUrl = new URL(location);
-        logger.info(`Created device ${device.roomName} from SSDP discovery - IP: ${locationUrl.hostname}, UUID: ${device.id}`);
+        logger.debug(`Created device ${device.roomName} from SSDP discovery - IP: ${locationUrl.hostname}, UUID: ${device.id}`);
         debugManager.info('discovery', `Discovered Sonos device: ${device.roomName} (${device.modelName})`);
       } else {
         // Device already exists (probably from topology), update its model info
@@ -160,10 +187,20 @@ export class SonosDiscovery extends EventEmitter {
           const updatedDevice = new SonosDevice(deviceInfo, location);
           // Copy over the existing state
           updatedDevice.state = device.state;
+          
+          // CRITICAL: Copy all event listeners from the old device to the new one
+          const eventNames = device.eventNames();
+          for (const eventName of eventNames) {
+            const listeners = device.listeners(eventName);
+            for (const listener of listeners) {
+              updatedDevice.on(eventName as string, listener as (...args: unknown[]) => void);
+            }
+          }
+          
           // Replace the device in our map
           this.devices.set(deviceId, updatedDevice);
           device = updatedDevice;
-          debugManager.info('discovery', `Updated device info for ${device.roomName}: model=${deviceInfo.device.modelName}`);
+          debugManager.debug('discovery', `Updated device info for ${device.roomName}: model=${deviceInfo.device.modelName}, preserved ${eventNames.length} event types`);
         }
       }
       
@@ -174,7 +211,7 @@ export class SonosDiscovery extends EventEmitter {
       if (!this.topologyDevices.has(device.id)) {
         const modelLower = device.modelName.toLowerCase();
         if (modelLower.includes('roam') || modelLower.includes('move')) {
-          logger.info(`${device.roomName} (${device.modelName}) cannot be used for topology - portable devices lack required services`);
+          logger.debug(`${device.roomName} (${device.modelName}) cannot be used for topology - portable devices lack required services`);
         } else {
           // Get initial topology state from the first device
           if (this.topologyDevices.size === 0) {
@@ -189,10 +226,9 @@ export class SonosDiscovery extends EventEmitter {
       
       this.emit('device-found', device);
       
-      // Start monitoring device
-      device.on('state-change', (state: SonosState, previousState?: Partial<SonosState>) => {
-        this.emit('device-state-change', device, state, previousState);
-      });
+      // Register device with EventManager for state tracking
+      const eventManager = EventManager.getInstance();
+      eventManager.registerDevice(device);
       
       // Subscribe to all UPnP services for this device
       try {
@@ -231,6 +267,11 @@ export class SonosDiscovery extends EventEmitter {
     });
   }
 
+  /**
+   * Gets a device by room name (case-insensitive).
+   * @param roomName - The room name to search for
+   * @returns The device or null if not found
+   */
   getDevice(roomName: string): SonosDevice | null {
     // Simple approach: just return the first device with this room name
     // The API endpoints will handle stereo pair complexity if needed
@@ -248,6 +289,11 @@ export class SonosDiscovery extends EventEmitter {
     return this.devices.get(cleanId) || null;
   }
 
+  /**
+   * Gets the current zone topology.
+   * Groups devices by their zone coordinator.
+   * @returns Array of zones with coordinator and members
+   */
   getZones(): Zone[] {
     const topologyZones = this.topologyManager.getZones();
     
@@ -262,10 +308,19 @@ export class SonosDiscovery extends EventEmitter {
     }));
   }
 
+  /**
+   * Gets all discovered devices.
+   * @returns Array of all devices
+   */
   getAllDevices(): SonosDevice[] {
     return Array.from(this.devices.values());
   }
 
+  /**
+   * Gets the local IP address that can reach Sonos devices.
+   * Prefers IPs on the same subnet as discovered devices.
+   * @returns Local IP address or undefined if none found
+   */
   getLocalIP(): string | undefined {
     // Get the first non-localhost IP address from any discovered device's perspective
     // This ensures we get an IP that's reachable from the Sonos network
@@ -315,15 +370,60 @@ export class SonosDiscovery extends EventEmitter {
     return undefined;
   }
 
+  // Handle devices with stale NOTIFY subscriptions
+  private async handleStaleDevices(deviceIds: string[]): Promise<void> {
+    for (const deviceId of deviceIds) {
+      const device = this.getDeviceById(deviceId);
+      if (!device) {
+        logger.debug(`Discovery: Device ${deviceId} not found for resubscription`);
+        continue;
+      }
+      
+      try {
+        logger.debug(`Discovery: Attempting to resubscribe ${device.roomName} (${deviceId})`);
+        // Unsubscribe and resubscribe to refresh subscriptions
+        await device.unsubscribe();
+        await device.subscribe();
+        
+        // Notify EventManager that subscription was refreshed
+        const eventManager = EventManager.getInstance();
+        eventManager.handleSubscriptionRenewal(deviceId);
+        
+        logger.debug(`Discovery: Successfully resubscribed ${device.roomName}`);
+      } catch (error) {
+        logger.error(`Discovery: Failed to resubscribe ${device.roomName}:`, error);
+        // Device might be offline
+        const eventManager = EventManager.getInstance();
+        eventManager.handleDeviceOffline(deviceId);
+      }
+    }
+  }
+
   // Topology-related methods
+  /**
+   * Checks if a device is a zone coordinator.
+   * @param deviceId - The device ID to check
+   * @returns True if the device is a coordinator
+   */
   isCoordinator(deviceId: string): boolean {
     return this.topologyManager.isCoordinator(deviceId);
   }
 
+  /**
+   * Gets the coordinator device for a given device.
+   * Returns the device itself if it's already a coordinator.
+   * @param deviceId - The device ID to find the coordinator for
+   * @returns The coordinator device or undefined
+   */
   getCoordinator(deviceId: string): SonosDevice | undefined {
     return this.topologyManager.getCoordinator(deviceId);
   }
 
+  /**
+   * Gets all members of the group that the specified device belongs to.
+   * @param deviceId - The device ID
+   * @returns Array of devices in the same group
+   */
   getGroupMembers(deviceId: string): SonosDevice[] {
     return this.topologyManager.getGroupMembers(deviceId);
   }
@@ -347,7 +447,7 @@ export class SonosDiscovery extends EventEmitter {
       
       // Subscribe with the device's actual ID so we know which device sent the event
       await this.subscriber!.subscribe(baseUrl, '/ZoneGroupTopology/Event', device.id);
-      logger.info(`Subscribed to topology events via ${device.roomName} (${device.modelName})`);
+      logger.debug(`Subscribed to topology events via ${device.roomName} (${device.modelName})`);
     } catch (error) {
       logger.error(`Failed to subscribe to topology for ${device.roomName}:`, error);
     }
@@ -362,7 +462,7 @@ export class SonosDiscovery extends EventEmitter {
       const result = await device.soap('ZoneGroupTopology', 'GetZoneGroupState');
       
       if (result && result.ZoneGroupState) {
-        logger.info(`Received initial topology from ${device.roomName}, processing...`);
+        logger.debug(`Received initial topology from ${device.roomName}, processing...`);
         
         // Parse the topology to create devices for all members
         const topologyXml = this.xmlParser.parse(result.ZoneGroupState);
@@ -384,7 +484,7 @@ export class SonosDiscovery extends EventEmitter {
               if (!this.devices.has(uuid) && location && zoneName) {
                 // Extract IP from location URL
                 const locationUrl = new URL(location);
-                logger.info(`Creating stub device for ${zoneName} from topology - IP: ${locationUrl.hostname}, UUID: ${uuid}`);
+                logger.debug(`Creating stub device for ${zoneName} from topology - IP: ${locationUrl.hostname}, UUID: ${uuid}`);
                 
                 // Create a minimal device info structure
                 const deviceInfo: DeviceInfo = {
@@ -441,14 +541,13 @@ export class SonosDiscovery extends EventEmitter {
     try {
       logger.debug(`Initializing stub device ${device.roomName} with device description and event subscriptions`);
       
-      // Start monitoring device - same as SSDP-discovered devices
-      device.on('state-change', (state: SonosState, previousState?: Partial<SonosState>) => {
-        this.emit('device-state-change', device, state, previousState);
-      });
+      // Register device with EventManager for state tracking
+      const eventManager = EventManager.getInstance();
+      eventManager.registerDevice(device);
       
       // Subscribe to all UPnP services for this device
       await device.subscribe();
-      logger.info(`${device.roomName}: Initialized stub device with UPnP event subscriptions`);
+      logger.debug(`${device.roomName}: Initialized stub device with UPnP event subscriptions`);
     } catch (error) {
       logger.error(`${device.roomName}: Failed to initialize stub device:`, error);
       // Don't throw - we want the device to exist even if events don't work
@@ -474,6 +573,9 @@ export class SonosDiscovery extends EventEmitter {
       
       const property = propertyset['e:property'];
       
+      // Debug log the properties we receive
+      debugManager.debug('upnp', `${deviceName}/${service} properties:`, Object.keys(property));
+      
       // Handle ZoneGroupTopology events
       if (service.includes('ZoneGroupTopology')) {
         // Property might be an array if there are multiple properties
@@ -494,6 +596,7 @@ export class SonosDiscovery extends EventEmitter {
       
       // Handle LastChange events (AVTransport, RenderingControl, etc.)
       if (property.LastChange && device) {
+        debugManager.info('upnp', `${deviceName}: Processing LastChange event for ${service}`);
         // Parse LastChange XML (it's embedded XML within the property)
         const lastChange = this.xmlParser.parse(property.LastChange);
         
@@ -519,29 +622,19 @@ export class SonosDiscovery extends EventEmitter {
           
           if (instance.CurrentTrackURI || instance.CurrentTrackMetaData) {
             // Track metadata changed
-            const previousTrack = device.state.currentTrack;
-            
             // Update full state to get new track info
             await device.updateState();
             
-            // Emit track change event
-            if (device.state.currentTrack !== previousTrack) {
-              this.emit('track-change', {
-                deviceId: device.id,
-                roomName: device.roomName,
-                previousTrack,
-                currentTrack: device.state.currentTrack,
-                timestamp: Date.now()
-              });
-            }
+            // Track change will be handled by EventManager via state-change event
             
             stateChanged = true;
           }
           
           if (stateChanged) {
-            debugManager.info('upnp', `${deviceName}: AVTransport state changed, emitting device-state-change event`);
+            debugManager.info('upnp', `${deviceName}: AVTransport state changed`);
+            logger.trace(`Discovery: Emitting state-change for ${deviceName} (${device.id})`);
+            logger.trace(`Discovery: Device has ${device.listenerCount('state-change')} state-change listeners`);
             device.emit('state-change', device.state, previousState);
-            this.emit('device-state-change', device, device.state, previousState);
           }
         }
         
@@ -587,9 +680,37 @@ export class SonosDiscovery extends EventEmitter {
           }
           
           if (stateChanged) {
-            debugManager.info('upnp', `${deviceName}: RenderingControl state changed, emitting device-state-change event`);
+            debugManager.info('upnp', `${deviceName}: RenderingControl state changed`);
             device.emit('state-change', device.state, previousState);
-            this.emit('device-state-change', device, device.state, previousState);
+            
+            // Emit events to EventManager for proper event tracking
+            const eventManager = EventManager.getInstance();
+            
+            // Emit volume change if volume changed
+            if (previousState.volume !== undefined && previousState.volume !== device.state.volume) {
+              debugManager.debug('upnp', `${deviceName}: Emitting volume-change event to EventManager (${previousState.volume} -> ${device.state.volume})`);
+              eventManager.emit('volume-change', {
+                deviceId: device.id,
+                roomName: device.roomName,
+                previousVolume: previousState.volume,
+                currentVolume: device.state.volume,
+                timestamp: Date.now()
+              });
+            }
+            
+            // Emit mute change if mute changed
+            if (previousState.mute !== undefined && previousState.mute !== device.state.mute) {
+              debugManager.debug('upnp', `${deviceName}: Emitting mute-change event to EventManager (${previousState.mute} -> ${device.state.mute})`);
+              eventManager.emit('mute-change', {
+                deviceId: device.id,
+                roomName: device.roomName,
+                previousMute: previousState.mute,
+                currentMute: device.state.mute,
+                timestamp: Date.now()
+              });
+            } else {
+              debugManager.debug('upnp', `${deviceName}: NOT emitting mute-change event - previousState.mute=${previousState.mute}, device.state.mute=${device.state.mute}`);
+            }
           }
         }
       }
@@ -628,5 +749,13 @@ export class SonosDiscovery extends EventEmitter {
       throw new Error('UPnP subscriber not initialized');
     }
     await this.subscriber.subscribe(baseUrl, eventUrl, deviceId);
+  }
+  
+  /**
+   * Get the current topology
+   */
+  getTopology(): { zones: ZoneGroup[] } | null {
+    const zones = this.topologyManager.getZones();
+    return zones.length > 0 ? { zones } : null;
   }
 }

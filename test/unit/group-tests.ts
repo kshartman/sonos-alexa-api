@@ -4,6 +4,7 @@ import { MockDevice, MockDiscovery, createMockDiscovery, createMockConfig, MockD
 import { ApiRouter } from '../../src/api-router.js';
 import type { Config } from '../../src/types/sonos.js';
 import { testEndpoint } from '../helpers/test-helpers.js';
+import { initializeDebugManager } from '../../src/utils/debug-manager.js';
 
 describe('Group Management Unit Tests', () => {
   let mockDiscovery: MockDiscovery;
@@ -20,6 +21,10 @@ describe('Group Management Unit Tests', () => {
     livingRoomDevice = mockDiscovery.getDeviceByName('Living Room')!;
     
     config = createMockConfig();
+    
+    // Initialize debug manager for unit tests
+    initializeDebugManager(config);
+    
     const mockDefaultRoomManager = new MockDefaultRoomManager(config);
     const mockTTSService = new MockTTSService();
     const mockPresetLoader = new MockPresetLoader();
@@ -104,7 +109,7 @@ describe('Group Management Unit Tests', () => {
 
     it('should leave group using leave endpoint', async () => {
       // Debug: Check zones before test
-      console.log('Zones before test:', JSON.stringify(mockDiscovery.getZones(), null, 2));
+      // testLog.info('Zones before test:', JSON.stringify(mockDiscovery.getZones(), null, 2));
       
       const response = await testEndpoint(router, '/bedroom/leave');
       

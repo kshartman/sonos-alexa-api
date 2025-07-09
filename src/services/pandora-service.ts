@@ -1,7 +1,7 @@
 import logger from '../utils/logger.js';
 import type { SonosDevice } from '../sonos-device.js';
-import type { Config } from '../types/sonos.js';
-import { PandoraAPI, type PandoraStation } from './pandora-api.js';
+import type { Config, PandoraStation } from '../types/sonos.js';
+import { PandoraAPI } from './pandora-api.js';
 
 interface FuzzySearchResult {
   item: PandoraStation;
@@ -43,29 +43,34 @@ export class PandoraService {
   /**
    * Generate Pandora station URI
    */
-  static generateStationURI(stationId: string): string {
+  static generateStationURI(stationId: string, sessionNumber: string = '1'): string {
     const encodedId = encodeURIComponent(stationId);
-    return `x-sonosapi-radio:ST%3a${encodedId}?sid=${this.PANDORA_SID}&flags=8300&sn=1`;
+    // Use flags=40992 (0xA020) - API flags (8224) + Sonos app bit (32768)
+    // This improves compatibility and metadata resolution
+    return `x-sonosapi-radio:ST%3a${encodedId}?sid=${this.PANDORA_SID}&flags=40992&sn=${sessionNumber}`;
   }
 
   /**
    * Generate Pandora station metadata
    */
-  static generateStationMetadata(stationId: string, stationName: string): string {
-    const encodedId = encodeURIComponent(stationId);
+  static generateStationMetadata(stationId: string, stationName: string, accountToken: string = 'b7ca2819-Token'): string {
+    // Do NOT encode the station ID for metadata - use raw ID
     const encodedName = stationName
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&apos;');
+    
+    // Use encoded station ID in the item id to match Sonos app
+    const encodedId = encodeURIComponent(stationId);
 
     return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"
       xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">
-      <item id="100c206cST%3a${encodedId}" parentID="0" restricted="true">
+      <item id="100c206cST%3a${encodedId}" parentID="-1" restricted="true">
         <dc:title>${encodedName}</dc:title>
-        <upnp:class>object.item.audioItem.audioBroadcast.#station</upnp:class>
-        <desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON${this.PANDORA_SERVICE_TYPE}_X_#Svc${this.PANDORA_SERVICE_TYPE}-0-Token</desc>
+        <upnp:class>object.item.audioItem.audioBroadcast</upnp:class>
+        <desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON${this.PANDORA_SERVICE_TYPE}_X_#Svc${this.PANDORA_SERVICE_TYPE}-${accountToken}</desc>
       </item>
     </DIDL-Lite>`;
   }
@@ -94,7 +99,7 @@ export class PandoraService {
         score = 80;
       }
       // Word boundary match
-      else if (lowerName.split(/\s+/).some(word => word.startsWith(lowerQuery))) {
+      else if (lowerName.split(/\s+/).some((word: string) => word.startsWith(lowerQuery))) {
         score = 70;
       }
       
@@ -129,7 +134,9 @@ export class PandoraService {
             allStations.push({
               stationId: artist.musicToken,
               stationName: artist.artistName,
-              type: 'artist' as const
+              apiProperties: {
+                type: 'artist' as const
+              }
             });
           }
         }
@@ -142,7 +149,9 @@ export class PandoraService {
             allStations.push({
               stationId: song.musicToken,
               stationName: song.songName,
-              type: 'song' as const
+              apiProperties: {
+                type: 'song' as const
+              }
             });
           }
         }
@@ -156,7 +165,10 @@ export class PandoraService {
           allStations.push({
             stationId: genreStation.stationToken,
             stationName: genreStation.stationName,
-            stationToken: genreStation.stationToken
+            apiProperties: {
+              stationToken: genreStation.stationToken,
+              type: 'genre' as const
+            }
           });
         }
       }
@@ -171,23 +183,39 @@ export class PandoraService {
       
       logger.info(`Found Pandora station: ${match.item.stationName} (score: ${match.score})`);
       
+      // Get session number dynamically
+      const { PandoraSessionHelper } = await import('./pandora-session.js');
+      const sessionNumber = await PandoraSessionHelper.getSessionNumber(device);
+      logger.debug(`Using Pandora session number: ${sessionNumber}`);
+      
       let uri: string;
       let metadata: string;
       
       // If it's a new station (artist/song), create it first
-      if (match.item.type && match.item.type !== 'genre') {
-        logger.debug(`Creating new station from ${match.item.type}: ${match.item.stationName}`);
-        const newStation = await api.createStation(match.item.stationId, match.item.type as 'artist' | 'song');
-        uri = this.generateStationURI(newStation.stationId);
+      if (match.item.apiProperties?.type && match.item.apiProperties.type !== 'genre') {
+        logger.debug(`Creating new station from ${match.item.apiProperties.type}: ${match.item.stationName}`);
+        const newStation = await api.createStation(match.item.stationId, match.item.apiProperties.type as 'artist' | 'song');
+        uri = this.generateStationURI(newStation.stationId, sessionNumber);
         metadata = this.generateStationMetadata(newStation.stationId, newStation.stationName);
       } else {
         // Use existing station
-        const stationId = match.item.stationToken || match.item.stationId;
-        uri = this.generateStationURI(stationId);
-        metadata = this.generateStationMetadata(stationId, match.item.stationName);
+        // If this station came from favorites, use the original URI which has the correct flags
+        if (match.item.favoriteProperties?.uri) {
+          uri = match.item.favoriteProperties.uri;
+          // Update session number in the URI if needed
+          uri = uri.replace(/sn=\d+/, `sn=${sessionNumber}`);
+          metadata = this.generateStationMetadata(match.item.stationId, match.item.stationName);
+        } else {
+          // Generate URI for API stations
+          const stationId = match.item.apiProperties?.stationToken || match.item.stationId;
+          uri = this.generateStationURI(stationId, sessionNumber);
+          metadata = this.generateStationMetadata(stationId, match.item.stationName);
+        }
       }
       
-      logger.debug(`Playing Pandora station with URI: ${uri}`);
+      logger.info(`Playing Pandora station with URI: ${uri}`);
+      logger.debug(`Station has favoriteProperties: ${!!match.item.favoriteProperties}`);
+      logger.debug(`Station has apiProperties: ${!!match.item.apiProperties}`);
       
       // Set and play the station
       await device.setAVTransportURI(uri, metadata);
@@ -211,14 +239,48 @@ export class PandoraService {
         return { trackToken: null, stationToken: null };
       }
 
-      // URI format: x-sonos-http:VC1%3a%3aST%3a%3aST%3a{stationToken}%3a%3aTR%3a{trackToken}%3a%3a...
-      // Extract track token (after '%3a%3aTR%3a')
-      const trackMatch = trackUri.match(/%3a%3aTR%3a([^%]+)%3a%3a/);
-      const trackToken = trackMatch ? trackMatch[1] || null : null;
+      logger.debug(`Extracting tokens from URI: ${trackUri}`);
 
-      // Extract station token (between '%3a%3aST%3a' and '%3a%3aTR%3a')
-      const stationMatch = trackUri.match(/%3a%3aST%3a([^%]+)%3a%3aTR%3a/);
-      const stationToken = stationMatch ? stationMatch[1] || null : null;
+      // Decode the URI first
+      const decodedUri = decodeURIComponent(trackUri);
+      logger.debug(`Decoded URI: ${decodedUri}`);
+
+      // URI format variations:
+      // 1. x-sonos-http:VC1::ST::ST:{stationToken}::TR:{trackToken}::...
+      // 2. x-sonos-http:TR:{trackToken}?sn=...
+      // 3. x-sonos-http:...TR%3a{trackToken}...
+      
+      let trackToken: string | null = null;
+      let stationToken: string | null = null;
+
+      // Try decoded format first (with ::TR: and ::ST:)
+      let trackMatch = decodedUri.match(/::TR:([^:]+)::/);
+      if (trackMatch) {
+        trackToken = trackMatch[1] || null;
+      } else {
+        // Try encoded format (%3a%3aTR%3a)
+        trackMatch = trackUri.match(/%3a%3aTR%3a([^%]+)%3a%3a/);
+        trackToken = trackMatch ? trackMatch[1] || null : null;
+      }
+
+      // Extract station token - try decoded format first
+      let stationMatch = decodedUri.match(/::ST:([^:]+)::/);
+      if (stationMatch) {
+        stationToken = stationMatch[1] || null;
+      } else {
+        // Try encoded format
+        stationMatch = trackUri.match(/%3a%3aST%3a([^%]+)%3a%3a/);
+        stationToken = stationMatch ? stationMatch[1] || null : null;
+      }
+      
+      // If we didn't find station token with ST::, try looking between TR markers
+      if (!stationToken && trackToken) {
+        // Sometimes station token comes before track token
+        const beforeTrackMatch = decodedUri.match(/::([^:]+)::TR:/);
+        if (beforeTrackMatch) {
+          stationToken = beforeTrackMatch[1] || null;
+        }
+      }
       
       logger.debug(`Extracted tokens - track: ${trackToken}, station: ${stationToken}`);
 
@@ -250,7 +312,9 @@ export class PandoraService {
             allStations.push({
               stationId: artist.musicToken,
               stationName: artist.artistName,
-              type: 'artist' as const
+              apiProperties: {
+                type: 'artist' as const
+              }
             });
           }
         }
@@ -263,7 +327,9 @@ export class PandoraService {
             allStations.push({
               stationId: song.musicToken,
               stationName: song.songName,
-              type: 'song' as const
+              apiProperties: {
+                type: 'song' as const
+              }
             });
           }
         }
@@ -277,7 +343,10 @@ export class PandoraService {
           allStations.push({
             stationId: genreStation.stationToken,
             stationName: genreStation.stationName,
-            stationToken: genreStation.stationToken
+            apiProperties: {
+              stationToken: genreStation.stationToken,
+              type: 'genre' as const
+            }
           });
         }
       }
@@ -296,15 +365,22 @@ export class PandoraService {
       let title: string;
       
       // If it's a new station (artist/song), create it first
-      if (match.item.type && match.item.type !== 'genre') {
-        logger.debug(`Creating new station from ${match.item.type}: ${match.item.stationName}`);
-        const newStation = await api.createStation(match.item.stationId, match.item.type as 'artist' | 'song');
+      if (match.item.apiProperties?.type && match.item.apiProperties.type !== 'genre') {
+        logger.debug(`Creating new station from ${match.item.apiProperties.type}: ${match.item.stationName}`);
+        const newStation = await api.createStation(match.item.stationId, match.item.apiProperties.type as 'artist' | 'song');
         uri = this.generateStationURI(newStation.stationId);
         title = newStation.stationName;
       } else {
         // Use existing station
-        const stationId = match.item.stationToken || match.item.stationId;
-        uri = this.generateStationURI(stationId);
+        // If this station came from favorites, use the original URI which has the correct flags
+        if (match.item.favoriteProperties?.uri) {
+          uri = match.item.favoriteProperties.uri;
+          // Note: We don't update session number here as it will be handled by the caller
+        } else {
+          // Generate URI for API stations
+          const stationId = match.item.apiProperties?.stationToken || match.item.stationId;
+          uri = this.generateStationURI(stationId);
+        }
         title = match.item.stationName;
       }
       
@@ -327,9 +403,9 @@ export class PandoraService {
 
       // Check if it's a Pandora track
       const positionInfo = await device.getPositionInfo();
-      const trackUri = positionInfo.trackUri || currentTrack.uri || '';
+      const trackUri = positionInfo.TrackURI || currentTrack.uri || '';
       
-      logger.debug(`Checking Pandora track - positionInfo.trackUri: ${positionInfo.trackUri}`);
+      logger.debug(`Checking Pandora track - positionInfo.TrackURI: ${positionInfo.TrackURI}`);
       logger.debug(`Current track URI: ${currentTrack.uri}`);
       logger.debug(`Using trackUri: ${trackUri}`);
       

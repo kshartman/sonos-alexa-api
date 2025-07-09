@@ -7,12 +7,20 @@ import { debugManager, initializeDebugManager } from './utils/debug-manager.js';
 import { DefaultRoomManager } from './utils/default-room-manager.js';
 import { TTSService } from './services/tts-service.js';
 import { applicationVersion } from './version.js';
-import { loadConfiguration } from './utils/config-loader.js';
+import { loadConfiguration, formatConfigInfo } from './utils/config-loader.js';
 import { PresetGenerator } from './utils/preset-generator.js';
-import type { Config, StateChangeEvent } from './types/sonos.js';
+import { EventManager } from './utils/event-manager.js';
+import type { Config } from './types/sonos.js';
 
-// Load configuration from multiple sources (this will show the startup banner)
-const config: Config = loadConfiguration();
+// Load configuration from multiple sources
+const configResult = loadConfiguration();
+const config: Config = configResult.config;
+
+// Show startup banner immediately
+logger.info('═══════════════════════════════════════');
+logger.info(`🎵 Sonos Alexa API Version ${applicationVersion.version}`);
+logger.info('═══════════════════════════════════════');
+logger.info(formatConfigInfo(configResult));
 
 // Initialize debug manager with the loaded config
 initializeDebugManager(config);
@@ -34,6 +42,20 @@ const ttsService = new TTSService(config);
 // Create a temporary router variable that will be initialized later
 let router: ApiRouter;
 
+// Track discovery readiness
+discovery.on('device-found', () => {
+  if (router && discovery.devices.size > 0) {
+    router.updateReadiness('discovery', true);
+  }
+});
+
+// Track topology readiness
+discovery.on('topology-change', () => {
+  if (router) {
+    router.updateReadiness('topology', true);
+  }
+});
+
 // Create preset loader with callback to update startup info
 const presetLoader = new PresetLoader(config.presetDir, discovery, (presetStats) => {
   if (router) {
@@ -52,68 +74,9 @@ const server = http.createServer((req, res) => {
 // Webhook support
 let webhookClients: ServerResponse[] = [];
 
-discovery.on('device-state-change', (device, state, previousState) => {
-  debugManager.info('sse', `Forwarding device-state-change event for ${device.roomName}`);
-  
-  // Create a serializable state without circular references
-  const serializableState = {
-    playbackState: state.playbackState,
-    volume: state.volume,
-    mute: state.mute,
-    currentTrack: state.currentTrack
-    // Exclude coordinator to avoid circular reference
-  };
-  
-  const event: StateChangeEvent = {
-    type: 'device-state-change',
-    data: {
-      room: device.roomName,
-      deviceId: device.id,
-      state: serializableState,
-      previousState: previousState || undefined
-    }
-  };
+// Get EventManager instance  
+const eventManagerInstance = EventManager.getInstance();
 
-  // Send to webhooks
-  config.webhooks.forEach(webhook => {
-    // Skip invalid URLs
-    try {
-      new URL(webhook.url);
-    } catch (_err) {
-      return;
-    }
-    
-    fetch(webhook.url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...webhook.headers
-      },
-      body: JSON.stringify(event)
-    }).catch(err => {
-      let errorMsg = 'Unknown error';
-      if (err instanceof Error) {
-        // Check for Node.js system errors with cause
-        const cause = (err as Error & { cause?: { code?: string } }).cause;
-        errorMsg = cause?.code || err.message;
-      }
-      logger.error(`Webhook error for ${webhook.url}:`, errorMsg);
-    });
-  });
-
-  // Send to SSE clients
-  const sseData = `data: ${JSON.stringify(event)}\n\n`;
-  debugManager.debug('sse', `Sending to ${webhookClients.length} SSE clients`);
-  webhookClients = webhookClients.filter(client => {
-    try {
-      client.write(sseData);
-      return true;
-    } catch (err) {
-      debugManager.error('sse', 'Error writing to client:', err);
-      return false;
-    }
-  });
-});
 
 // Forward content update events
 discovery.on('content-update', (deviceId, containerUpdateIDs) => {
@@ -162,11 +125,139 @@ discovery.on('topology-change', (_zones) => {
 });
 
 // Forward track change events
-discovery.on('track-change', (trackEvent) => {
+interface TrackChangeEvent {
+  deviceId: string;
+  currentTrack?: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    uri?: string;
+  };
+  previousTrack?: {
+    title?: string;
+    artist?: string;
+    album?: string;
+    uri?: string;
+  };
+}
+eventManagerInstance.on('track-change', (trackEvent: TrackChangeEvent) => {
   const event = {
     type: 'track-change',
     data: {
       ...trackEvent,
+      timestamp: new Date().toISOString()
+    }
+  };
+  
+  const sseData = `data: ${JSON.stringify(event)}\n\n`;
+  webhookClients = webhookClients.filter(client => {
+    try {
+      client.write(sseData);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  });
+});
+
+// Forward state change events
+import type { StateChangeEvent } from './utils/event-manager.js';
+
+eventManagerInstance.on('state-change', (stateEvent: StateChangeEvent) => {
+  const event = {
+    type: 'device-state-change',
+    data: {
+      room: stateEvent.roomName,
+      deviceId: stateEvent.deviceId,
+      state: {
+        playbackState: stateEvent.currentState,
+        // Include volume and mute if available
+        volume: undefined,
+        mute: undefined
+      },
+      previousState: {
+        playbackState: stateEvent.previousState
+      },
+      timestamp: new Date().toISOString()
+    }
+  };
+  
+  const sseData = `data: ${JSON.stringify(event)}\n\n`;
+  webhookClients = webhookClients.filter(client => {
+    try {
+      client.write(sseData);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  });
+});
+
+// Forward volume change events
+interface VolumeChangeEvent {
+  deviceId: string;
+  roomName: string;
+  previousVolume: number;
+  currentVolume: number;
+  timestamp: number;
+}
+
+eventManagerInstance.on('volume-change', (volumeEvent: VolumeChangeEvent) => {
+  // Also send as device-state-change for EventBridge compatibility
+  const event = {
+    type: 'device-state-change',
+    data: {
+      room: volumeEvent.roomName,
+      deviceId: volumeEvent.deviceId,
+      state: {
+        playbackState: 'UNKNOWN', // We don't know the playback state
+        volume: volumeEvent.currentVolume,
+        mute: undefined
+      },
+      previousState: {
+        playbackState: 'UNKNOWN',
+        volume: volumeEvent.previousVolume
+      },
+      timestamp: new Date().toISOString()
+    }
+  };
+  
+  const sseData = `data: ${JSON.stringify(event)}\n\n`;
+  webhookClients = webhookClients.filter(client => {
+    try {
+      client.write(sseData);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  });
+});
+
+// Forward mute change events
+interface MuteChangeEvent {
+  deviceId: string;
+  roomName: string;
+  previousMute: boolean;
+  currentMute: boolean;
+  timestamp: number;
+}
+
+eventManagerInstance.on('mute-change', (muteEvent: MuteChangeEvent) => {
+  // Also send as device-state-change for EventBridge compatibility
+  const event = {
+    type: 'device-state-change',
+    data: {
+      room: muteEvent.roomName,
+      deviceId: muteEvent.deviceId,
+      state: {
+        playbackState: 'UNKNOWN', // We don't know the playback state
+        volume: undefined,
+        mute: muteEvent.currentMute
+      },
+      previousState: {
+        playbackState: 'UNKNOWN',
+        mute: muteEvent.previousMute
+      },
       timestamp: new Date().toISOString()
     }
   };
@@ -220,6 +311,36 @@ router.handleRequest = async (req, res) => {
       });
       res.end(fileData);
     } else {
+      res.writeHead(404);
+      res.end('Not found');
+    }
+    
+    return;
+  }
+  
+  // Handle static audio file serving
+  if (url.startsWith('/static/audio/')) {
+    const filename = url.substring(14);
+    try {
+      const path = await import('path');
+      const fs = await import('fs/promises');
+      const filePath = path.join(process.cwd(), 'static', 'audio', filename);
+      
+      // Security: ensure the path doesn't escape the audio directory
+      if (!filePath.includes('static/audio') || filename.includes('..')) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      
+      const fileData = await fs.readFile(filePath);
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Content-Length': fileData.length,
+        'Cache-Control': 'public, max-age=3600'
+      });
+      res.end(fileData);
+    } catch (_error) {
       res.writeHead(404);
       res.end('Not found');
     }
@@ -340,8 +461,6 @@ async function start(): Promise<void> {
       
       // Show detailed summary only if log level allows
       logger.info('═══════════════════════════════════════');
-      logger.info(`🎵 Sonos Alexa API Version ${applicationVersion.version}`);
-      logger.info('═══════════════════════════════════════');
       logger.info(`🌐 Server running on ${config.host || 'http://localhost'}:${config.port}`);
       logger.info(`🔊 Discovered ${devices.length} Sonos device${devices.length !== 1 ? 's' : ''}`);
       
@@ -389,15 +508,23 @@ async function start(): Promise<void> {
       logger.info('✅ System ready for Alexa requests');
       logger.info('═══════════════════════════════════════');
       
+      // Mark UPnP subscriptions as ready (they're set up by now)
+      router.updateReadiness('upnpSubscriptions', true);
+      
       // Initialize music library cache in the background
       logger.info('📚 Initializing music library cache...');
       router.initialize().then(() => {
         // Get cache status to show counts
         const cacheStatus = router.getMusicLibraryCacheStatus();
         if (cacheStatus && cacheStatus.metadata) {
-          logger.info(`✅ Music library cache initialized: ${cacheStatus.metadata.totalTracks} tracks, ${cacheStatus.metadata.totalAlbums} albums, ${cacheStatus.metadata.totalArtists} artists`);
+          const metadata = cacheStatus.metadata as { totalTracks?: number; totalAlbums?: number; totalArtists?: number };
+          if (metadata.totalTracks !== undefined && metadata.totalAlbums !== undefined && metadata.totalArtists !== undefined) {
+            logger.info(`✅ Music library cache initialized: ${metadata.totalTracks} tracks, ${metadata.totalAlbums} albums, ${metadata.totalArtists} artists`);
+          } else {
+            logger.info('⏳ Music library cache started (still indexing)');
+          }
         } else {
-          logger.info('✅ Music library cache initialized');
+          logger.info('⏳ Music library cache started (no metadata yet)');
         }
       }).catch(error => {
         logger.error('Failed to initialize music library cache:', error);

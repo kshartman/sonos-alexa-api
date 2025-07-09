@@ -235,15 +235,70 @@ GET /{room}/musicsearch/{service}/{type}/{query}
 
 ### Default room search
 ```
-GET /song/{query}               # Search songs in library
-GET /album/{query}              # Search albums in library
-GET /station/{query}            # Search stations (Apple Music)
+GET /song/{query}               # Search songs (uses default service)
+GET /album/{query}              # Search albums (uses default service)
+GET /artist/{query}             # Search artists (uses default service)
+GET /station/{query}            # Search stations (uses default service)
 ```
 
 Parameters:
-- `service`: `library`, `apple`, `pandora`
+- `service`: `library`, `apple`, `spotify`, `pandora`
 - `type`: `song`, `album`, `station`, `artist`
 - `query`: Search term (URL encoded)
+
+**Note**: `artist` search behavior varies by service:
+- **Spotify/Apple**: Plays artist radio station
+- **Pandora**: Searches for Pandora stations (not limited to artists)
+- **Library**: Queues random tracks by artist (up to `LIBRARY_RANDOM_QUEUE_LIMIT`)
+
+## Service-Specific Endpoints
+
+### Apple Music
+```
+GET /{room}/applemusic/{action}/{id}
+```
+- `action`: `now`, `next`, `queue`
+- `id`: Apple Music ID
+
+### Spotify
+
+#### Playback
+```
+GET /{room}/spotify/play/{id}     # Play Spotify content by ID
+```
+- `id`: Spotify URI (e.g., `spotify:track:123`, `spotify:album:456`, `spotify:playlist:789`)
+
+#### Authentication
+```
+GET /spotify/auth               # Start OAuth flow (browser-based)
+GET /spotify/callback           # OAuth callback (handled automatically)
+POST /spotify/callback-url      # Submit callback URL (headless auth)
+GET /spotify/status             # Check authentication status
+```
+
+#### Search (requires authentication)
+```
+GET /{room}/musicsearch/spotify/song/{query}    # Search songs
+GET /{room}/musicsearch/spotify/album/{query}   # Search albums
+GET /{room}/musicsearch/spotify/artist/{query}  # Search artists (plays artist radio)
+GET /{room}/musicsearch/spotify/station/{query} # Search stations (same as artist)
+```
+
+### Pandora
+```
+GET /{room}/pandora/play/{name}        # Play Pandora station
+GET /{room}/pandora/stations           # List Pandora stations (names only)
+GET /{room}/pandora/stations/detailed  # List Pandora stations with full info
+GET /{room}/pandora/thumbsup           # Thumbs up current track
+GET /{room}/pandora/thumbsdown         # Thumbs down current track
+```
+
+**Note**: Pandora station discovery works best when stations are added as Sonos favorites. The API will attempt to use Pandora credentials if configured, but falls back to browsing favorites when the API is unavailable.
+
+### SiriusXM
+```
+GET /{room}/siriusxm/{name}       # Play SiriusXM channel (NOT IMPLEMENTED)
+```
 
 ## Queue Management
 
@@ -252,6 +307,7 @@ GET /{room}/queue               # Get queue (default 500 items)
 GET /{room}/queue/{limit}       # Get queue with limit
 GET /{room}/queue/{limit}/{offset}  # Get queue with pagination
 GET /{room}/queue/detailed      # Get detailed queue info
+POST /{room}/queue              # Add items to queue
 GET /{room}/clearqueue          # Clear the queue
 ```
 
@@ -260,8 +316,10 @@ GET /{room}/clearqueue          # Clear the queue
 ```
 GET /{room}/say/{text}          # Announce in room
 GET /{room}/say/{text}/{volume} # Announce with specific volume
-GET /{room}/sayall/{text}       # Announce in all rooms
-GET /{room}/sayall/{text}/{volume}  # Announce in all with volume
+GET /{room}/sayall/{text}       # Announce in room's group
+GET /{room}/sayall/{text}/{volume}  # Announce in room's group with volume
+GET /sayall/{text}              # Announce in all rooms
+GET /sayall/{text}/{volume}     # Announce in all rooms with volume
 GET /{room}/saypreset/{preset}/{text}  # Announce to preset rooms
 ```
 
@@ -275,24 +333,47 @@ GET /pauseall                   # Pause all rooms
 GET /resumeall                  # Resume all rooms
 ```
 
-## Default Room
+## Default Settings
 
 ```
-GET /default                    # Get default settings
+GET /default                    # Get current default room and service
 GET /default/room/{room}        # Set default room
+GET /default/service/{service}  # Set default music service
+```
+
+The default room is used for room-less endpoints like `/play`, `/pause`, `/volume/{level}`, etc.
+The default service is used for room-less music search endpoints like `/song/{query}`, `/album/{query}`, etc.
+
+### Room-less Playback Endpoints (use default room)
+```
+GET /play                       # Play in default room
+GET /pause                      # Pause in default room
+GET /volume/{level}             # Set volume in default room
+GET /preset/{preset}            # Play preset in default room
+GET /preset/{preset}/room/{room}  # Play preset in specific room
 ```
 
 ## Debug & Monitoring
 
 ```
 GET /debug                      # Get debug status
-GET /debug/level/{level}        # Set debug level
+GET /debug/level/{level}        # Set debug level (error, warn, info, debug, trace)
 GET /debug/category/{category}/{true|false}  # Toggle category
 GET /debug/enable-all           # Enable all categories
 GET /debug/disable-all          # Disable all categories
 GET /debug/startup              # Get startup info (version, config, presets)
 GET /debug/startup/config       # Get startup configuration with version
 GET /debug/subscriptions        # Get UPnP subscription status
+GET /debug/device-health        # Get device event health monitoring
+GET /debug/scheduler            # Get scheduler task status and timing
+GET /loglevel/{level}           # Set log level (error, warn, info, debug, trace)
+```
+
+### Spotify Debug Endpoints
+```
+GET /debug/spotify/parse/{input}    # Parse Spotify URL/URI
+GET /debug/spotify/browse/{room}/{sid}  # Browse Spotify service
+GET /debug/spotify/account/{room}   # Get Spotify account info
 ```
 
 ## Server-Sent Events

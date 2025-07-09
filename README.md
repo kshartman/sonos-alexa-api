@@ -9,13 +9,30 @@ This is a complete TypeScript rewrite of the original [node-sonos-http-api](http
 - ⚡ **Lightning fast** - Near-instant response times using native Node.js HTTP
 - 🎯 **Alexa-ready** - Drop-in replacement for jishi's node-sonos-http-api  
 - 📦 **Minimal dependencies** - Just 2 runtime dependencies vs 50+ in legacy
-- 🔍 **TypeScript** - Full type safety and modern JavaScript features
+- 🔍 **TypeScript** - Full type safety with comprehensive error handling
 - 🐳 **Docker-first** - Production-ready container with health checks
 - 🎵 **Music services** - Apple Music, Pandora, local library search
 - 🔊 **TTS support** - Multiple text-to-speech providers
 - 🏠 **Group control** - Manage speaker groups and stereo pairs
+- 🛡️ **Robust error handling** - Typed errors with automatic retry logic
 - 📊 **96% test coverage** - Comprehensive test suite
 - 🔐 **Secure** - Optional authentication with trusted network support
+
+## Requirements
+
+- **Sonos S2 system** - S1 systems are not supported
+- **Node.js 18+** - Uses native Node.js APIs
+- **Network access** - Must be on same network as Sonos devices
+
+### For Spotify Support
+- **Spotify Premium account** - Free accounts cannot be controlled via API
+- **Account linked in Sonos app** - Spotify must be configured in your Sonos system
+- **Required favorites** - Add at least one of each to Sonos favorites:
+  - A Spotify track
+  - A Spotify album  
+  - A Spotify playlist
+  
+  *These favorites are used to extract authentication tokens since S2 systems don't expose account details via API*
 
 ## Performance
 
@@ -101,9 +118,18 @@ CREATE_DEFAULT_PRESETS=false      # Auto-generate presets from favorites
 # TTS
 TTS_PROVIDER=google
 TTS_LANG=en-US
+
+# Spotify OAuth (for search functionality)
+SPOTIFY_CLIENT_ID=your-client-id
+SPOTIFY_CLIENT_SECRET=your-client-secret
+SPOTIFY_REDIRECT_URI=http://localhost:5005/spotify/callback
+SPOTIFY_REFRESH_TOKEN=your-refresh-token  # Optional - obtained after OAuth flow
+
+# Music Library
+LIBRARY_RANDOM_QUEUE_LIMIT=100
 ```
 
-See `example.env` for all available options.
+See `.env.example` for all available options.
 
 ### Command Line Overrides
 
@@ -196,6 +222,182 @@ For reference, the settings.json format is:
 
 See the [API documentation](./API.md) for a complete list of endpoints.
 
+## Spotify Setup
+
+The API supports Spotify search and playback through OAuth2 authentication. There are two ways to configure Spotify:
+
+### Option 1: Pre-configured Refresh Token (Recommended for Production)
+
+If you already have a Spotify refresh token:
+
+```bash
+# Add to your .env file
+SPOTIFY_CLIENT_ID=your-client-id
+SPOTIFY_CLIENT_SECRET=your-client-secret
+SPOTIFY_REFRESH_TOKEN=your-refresh-token
+```
+
+### Option 2: OAuth Flow
+
+1. **Create a Spotify App**
+   - Go to [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
+   - Create a new app
+   - Add your redirect URI to the app settings:
+     - For local development: `http://localhost:5005/spotify/callback`
+     - For production: `https://your-domain.com/spotify/callback`
+   - Copy the Client ID and Client Secret
+
+2. **Configure the API**
+   ```bash
+   # Add to your .env file
+   SPOTIFY_CLIENT_ID=your-client-id
+   SPOTIFY_CLIENT_SECRET=your-client-secret
+   SPOTIFY_REDIRECT_URI=http://localhost:5005/spotify/callback
+   ```
+
+3. **Authenticate**
+   - **Option A - Browser**: Visit `http://localhost:5005/spotify/auth` and follow the flow
+   - **Option B - Headless**: Use the setup script:
+     ```bash
+     ./scripts/spotify-auth-setup.sh
+     ```
+     This script will guide you through manual authentication and help you obtain a refresh token.
+
+4. **Multi-Instance Support**
+   
+   For multiple deployments (e.g., different homes):
+   ```bash
+   # Set a unique instance ID
+   INSTANCE_ID=home-name
+   ```
+   
+   Each instance maintains its own token storage in `data/spotify-tokens-{instance-id}.json`
+
+### Public Proxy Configuration
+
+For headless deployments, configure your proxy to handle OAuth callbacks:
+
+**nginx example:**
+```nginx
+location /spotify/callback {
+    proxy_pass http://localhost:5005;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
+See the `deploy/` directory for complete proxy configuration examples.
+
+## Pandora Setup
+
+The API supports Pandora playback with some important considerations:
+
+### Recommended Approach: Use Favorites
+
+**The most reliable way to use Pandora with this API is to add your stations as Sonos favorites first.** This is the approach we strongly recommend because:
+
+1. **Reliability** - Favorites always work and don't depend on external APIs
+2. **No API Blocks** - The unofficial Pandora API can block access or change without notice
+3. **Faster** - No need to query external services
+4. **Official Support** - Uses Sonos's built-in favorite system
+
+#### How to Add Pandora Stations as Favorites
+
+1. Open the Sonos app
+2. Navigate to Pandora and find your station
+3. Press and hold (or right-click) on the station
+4. Select "Add to My Sonos" or "Add to Favorites"
+5. The station is now available via the API:
+   ```bash
+   # List all favorites
+   curl http://localhost:5005/favorites
+   
+   # Play a Pandora favorite
+   curl http://localhost:5005/OfficeSpeakers/favorite/Classic%20Rock%20Radio
+   ```
+
+### Alternative: Direct Station Play (Not Recommended)
+
+The API also supports playing Pandora stations directly by name, but this method:
+- Requires Pandora credentials in settings.json
+- Uses an unofficial API that may stop working
+- Can trigger Pandora's bot detection and block your IP
+- Is slower and less reliable
+
+**⚠️ Bot Detection Warning**: Pandora has implemented aggressive bot detection that can temporarily block logins even with correct credentials. This happens when the unofficial API makes frequent requests or exhibits bot-like behavior.
+
+The API now includes automatic bot detection backoff:
+- If Pandora blocks a login attempt, the API enters a backoff period starting at 24 hours
+- Subsequent failures increase the backoff to 36 hours, then 48 hours maximum
+- The backoff resets only after a successful login
+- During backoff, all login attempts are blocked locally to prevent further triggering Pandora's bot detection
+
+If you still want to use this method:
+
+```json
+{
+  "pandora": {
+    "username": "your-pandora-username",
+    "password": "your-pandora-password"
+  }
+}
+```
+
+Then you can play stations directly:
+```bash
+curl http://localhost:5005/OfficeSpeakers/pandora/play/Classic%20Rock%20Radio
+```
+
+**Important:** When Pandora API credentials are not configured, incorrect, or blocked by Pandora, the API automatically falls back to searching your Sonos favorites. This fallback only works for stations you've already added as favorites in the Sonos app.
+
+### Technical Details
+
+- The API automatically manages Pandora session locks using a silence file technique
+- Station switching is reliable and takes about 3-5 seconds
+- Thumbs up/down functionality is supported
+- Station discovery works through both the unofficial API (if credentials are valid) and by browsing your Sonos favorites
+- Cached station information expires after 1 hour
+
+### Troubleshooting: Ghost Pandora Favorites
+
+A common issue occurs when you delete and re-add a Pandora account in Sonos. The old favorites remain but won't play because they reference the deleted account's session number. These "ghost" favorites will fail with SOAP 500/501 errors.
+
+#### Identifying Ghost Favorites
+
+Use the included diagnostic script to find problematic Pandora favorites:
+
+```bash
+cd scripts
+./pandoradump.sh
+
+# Output shows session numbers (SN) for each Pandora favorite:
+# Ambient Radio         | 25   | 236   | 8296  | ST | 4115366826458437828  | Pandora
+# Chicago Blues        | 3    | 236   | 8296  | ST | 142640745130511057   | Pandora  <- Old SN
+# Classic Rock Radio   | 25   | 236   | 8296  | ST | 116482263994085703   | Pandora
+```
+
+In this example, "Chicago Blues" has SN=3 while others have SN=25, indicating it's from an old account.
+
+#### Fixing Ghost Favorites
+
+1. **Remove the old favorite** in the Sonos app:
+   - Go to My Sonos/Favorites
+   - Find the problematic station
+   - Remove it from favorites
+
+2. **Re-add from current Pandora account**:
+   - Navigate to Pandora in the Sonos app
+   - Find the station again
+   - Add it back to favorites
+
+3. **Verify the fix**:
+   ```bash
+   ./pandoradump.sh
+   # All stations should now show the same SN
+   ```
+
+The API automatically uses the highest session number found, but ghost favorites will still fail to play. It's best to clean them up for a better experience.
+
 ## Credits
 
 This project is built on the excellent foundation of:
@@ -215,7 +417,7 @@ This rewrite maintains full API compatibility while modernizing the codebase wit
 - ✅ Apple Music (via iTunes Search API)
 - ✅ Pandora (with account)
 - ✅ Line-In playback
-- ❌ Spotify (requires OAuth2 - PRs welcome!)
+- ✅ Spotify (Direct playback + OAuth2 search)
 - ❌ SiriusXM (no public API)
 - ❌ Amazon Music (no public API)
 - ❌ Deezer (not implemented)
@@ -223,7 +425,7 @@ This rewrite maintains full API compatibility while modernizing the codebase wit
 ## Requirements
 
 - Node.js 20+ 
-- Sonos S2 system (S1 untested)
+- Sonos S2 system (S1 not supported)
 - Network access to Sonos devices
 
 ## License

@@ -1,8 +1,12 @@
 import { readFileSync } from 'fs';
-import os from 'os';
-import logger from './logger.js';
+import logger, { loggerType } from './logger.js';
 import { applicationVersion } from '../version.js';
 import type { Config, WebhookConfig } from '../types/sonos.js';
+
+/**
+ * Usual debug categories for balanced debugging output
+ */
+const USUAL_DEBUG_CATEGORIES = ['api', 'discovery', 'favorites', 'presets'];
 
 /**
  * Default configuration values
@@ -18,6 +22,9 @@ const defaultConfig: Partial<Config> = {
   tts: {
     provider: 'google',
     lang: 'en-US'
+  },
+  library: {
+    randomQueueLimit: 100
   }
 };
 
@@ -38,12 +45,32 @@ function parseBooleanEnv(value: string | undefined): boolean | undefined {
 }
 
 /**
+ * Result of configuration loading
+ */
+export interface ConfigLoadResult {
+  config: Config;
+  sources: string[];
+  envOverrides: string[];
+}
+
+/**
+ * Format the configuration loading info as a message
+ */
+export function formatConfigInfo(result: ConfigLoadResult): string {
+  return result.envOverrides.length > 0 
+    ? `Configuration loaded from: ${result.sources.join(' → ')} (${result.envOverrides.join(', ')})`
+    : `Configuration loaded from: ${result.sources.join(' → ')}`;
+}
+
+/**
  * Load configuration from multiple sources with precedence:
  * 1. Default values
  * 2. settings.json (if exists)
  * 3. Environment variables (highest priority)
+ * 
+ * @returns Configuration and metadata about how it was loaded
  */
-export function loadConfiguration(): Config {
+export function loadConfiguration(): ConfigLoadResult {
   // Start with defaults (we'll add computed fields at the end)
   let config: Partial<Config> = { ...defaultConfig };
 
@@ -83,7 +110,11 @@ export function loadConfiguration(): Config {
     config.logLevel = process.env.LOG_LEVEL || process.env.DEBUG_LEVEL || config.logLevel;
   }
   if (process.env.DEBUG_CATEGORIES) {
-    config.debugCategories = parseArrayEnv(process.env.DEBUG_CATEGORIES);
+    if (process.env.DEBUG_CATEGORIES.toLowerCase() === 'usual') {
+      config.debugCategories = USUAL_DEBUG_CATEGORIES;
+    } else {
+      config.debugCategories = parseArrayEnv(process.env.DEBUG_CATEGORIES);
+    }
   }
   
   // Authentication
@@ -126,9 +157,14 @@ export function loadConfiguration(): Config {
   if (process.env.DEFAULT_SERVICE) config.defaultMusicService = process.env.DEFAULT_SERVICE;
   
   // Music library
-  if (process.env.LIBRARY_REINDEX_INTERVAL) {
+  if (process.env.LIBRARY_REINDEX_INTERVAL || process.env.LIBRARY_RANDOM_QUEUE_LIMIT) {
     config.library = config.library || {};
-    config.library.reindexInterval = process.env.LIBRARY_REINDEX_INTERVAL;
+    if (process.env.LIBRARY_REINDEX_INTERVAL) {
+      config.library.reindexInterval = process.env.LIBRARY_REINDEX_INTERVAL;
+    }
+    if (process.env.LIBRARY_RANDOM_QUEUE_LIMIT) {
+      config.library.randomQueueLimit = parseInt(process.env.LIBRARY_RANDOM_QUEUE_LIMIT, 10);
+    }
   }
   
   // Service credentials
@@ -143,7 +179,7 @@ export function loadConfiguration(): Config {
     if (process.env.PANDORA_PASSWORD) config.pandora.password = process.env.PANDORA_PASSWORD;
   }
   
-  if (process.env.SPOTIFY_CLIENT_ID || process.env.SPOTIFY_CLIENT_SECRET || process.env.SPOTIFY_REFRESH_TOKEN) {
+  if (process.env.SPOTIFY_CLIENT_ID || process.env.SPOTIFY_CLIENT_SECRET || process.env.SPOTIFY_REFRESH_TOKEN || process.env.SPOTIFY_REDIRECT_URI || process.env.SPOTIFY_SCOPES) {
     if (!config.spotify) {
       config.spotify = {
         clientId: process.env.SPOTIFY_CLIENT_ID || '',
@@ -153,6 +189,8 @@ export function loadConfiguration(): Config {
     if (process.env.SPOTIFY_CLIENT_ID) config.spotify.clientId = process.env.SPOTIFY_CLIENT_ID;
     if (process.env.SPOTIFY_CLIENT_SECRET) config.spotify.clientSecret = process.env.SPOTIFY_CLIENT_SECRET;
     if (process.env.SPOTIFY_REFRESH_TOKEN) config.spotify.refreshToken = process.env.SPOTIFY_REFRESH_TOKEN;
+    if (process.env.SPOTIFY_REDIRECT_URI) config.spotify.redirectUri = process.env.SPOTIFY_REDIRECT_URI;
+    if (process.env.SPOTIFY_SCOPES) config.spotify.scopes = process.env.SPOTIFY_SCOPES.split(',').map(s => s.trim());
   }
   
   // Webhooks
@@ -202,16 +240,6 @@ export function loadConfiguration(): Config {
     logger.level = config.logLevel;
   }
   
-  // Show startup banner first
-  const hostname = os.hostname();
-  const buildDate = process.env.BUILD_SOURCE_DATE || new Date().toISOString();
-  logger.always(`🎵 Sonos Alexa API v${applicationVersion.version} starting...`);
-  logger.always(`🖥️  Host: ${hostname}`);
-  logger.always(`🌐 Address: ${config.host || '0.0.0.0'}:${config.port}`);
-  logger.always(`📅 Build Date: ${buildDate}`);
-  
-  logger.info(`Configuration loaded from: ${configSources.join(' → ')}`);
-  
   // Add computed environment helpers and version
   const finalConfig = config as Config;
   Object.defineProperty(finalConfig, 'isDevelopment', {
@@ -235,7 +263,18 @@ export function loadConfiguration(): Config {
     enumerable: true
   });
   
-  return finalConfig;
+  // Set the actual logger type being used (not what was configured)
+  Object.defineProperty(finalConfig, 'loggerType', {
+    value: loggerType,
+    writable: false,
+    enumerable: true
+  });
+  
+  return {
+    config: finalConfig,
+    sources: configSources,
+    envOverrides: envOverrides
+  };
 }
 
 /**
@@ -251,9 +290,9 @@ function getEnvironmentOverrides(): string[] {
     'TTS_PROVIDER', 'TTS_LANG', 'TTS_VOICE', 'TTS_ENDPOINT', 'TTS_API_KEY',
     'TTS_MACOS_VOICE', 'TTS_MACOS_RATE',
     'DEFAULT_ROOM', 'DEFAULT_SERVICE',
-    'LIBRARY_REINDEX_INTERVAL',
+    'LIBRARY_REINDEX_INTERVAL', 'LIBRARY_RANDOM_QUEUE_LIMIT',
     'PANDORA_USERNAME', 'PANDORA_PASSWORD',
-    'SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET', 'SPOTIFY_REFRESH_TOKEN',
+    'SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET', 'SPOTIFY_REFRESH_TOKEN', 'SPOTIFY_REDIRECT_URI', 'SPOTIFY_SCOPES',
     'WEBHOOKS_VOLUME_URL', 'WEBHOOKS_TRANSPORT_URL', 'WEBHOOKS_TOPOLOGY_URL',
     'DISABLE_DISCOVERY', 'DISCOVERY_TIMEOUT', 'HTTP_TIMEOUT', 'CACHE_DIR',
     'CREATE_DEFAULT_PRESETS'

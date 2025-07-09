@@ -20,20 +20,26 @@ export function isLegacyPreset(preset: unknown): preset is LegacyPreset {
   
   const obj = preset as Record<string, unknown>;
   
-  if (!('players' in obj) || !Array.isArray(obj.players) || obj.players.length === 0) {
+  if (!('players' in obj) || !Array.isArray(obj['players']) || obj['players'].length === 0) {
     return false;
   }
   
-  const firstPlayer = obj.players[0];
+  const firstPlayer = obj['players'][0];
   if (typeof firstPlayer !== 'object' || firstPlayer === null) {
     return false;
   }
   
-  return 'roomName' in firstPlayer && typeof (firstPlayer as Record<string, unknown>).roomName === 'string';
+  return 'roomName' in firstPlayer && typeof (firstPlayer as Record<string, unknown>)['roomName'] === 'string';
 }
 
 export function convertLegacyPreset(legacy: LegacyPreset, presetName: string): PresetWithLegacy {
   debugManager.debug('presets', `Converting legacy preset: ${presetName}`);
+
+  // Validate mutual exclusivity of favorite, uri, and spotifyUrl
+  const contentSources = [legacy.favorite, legacy.uri, legacy.spotifyUrl].filter(Boolean);
+  if (contentSources.length > 1) {
+    throw new Error(`Preset ${presetName} cannot have multiple content sources. Use only one of: favorite, uri, or spotifyUrl`);
+  }
 
   // For the new simple format, we'll create a basic preset
   // The coordinator will be the first player in the list
@@ -45,19 +51,24 @@ export function convertLegacyPreset(legacy: LegacyPreset, presetName: string): P
   let uri = '';
   let metadata = '';
 
-  // Handle favorite vs URI
+  // Handle favorite vs URI vs SpotifyUrl (mutually exclusive)
   if (legacy.favorite) {
     // For favorites, we'll use a special URI that indicates this needs to be resolved
     // at runtime by looking up the favorite in the Sonos system
     uri = `favorite:${legacy.favorite}`;
     metadata = '';
+  } else if (legacy.spotifyUrl) {
+    // For Spotify URLs, we'll use a special URI that indicates this needs to be resolved
+    // at runtime by parsing the Spotify share URL
+    uri = `spotifyUrl:${legacy.spotifyUrl}`;
+    metadata = '';
   } else if (legacy.uri) {
     uri = legacy.uri;
   } else {
-    // If neither favorite nor URI is specified, create a placeholder
+    // If neither favorite nor URI nor SpotifyUrl is specified, create a placeholder
     // This allows loading the preset even if it doesn't have playable content
     uri = 'placeholder:no-content';
-    logger.warn(`Legacy preset ${presetName} has no favorite or uri - creating placeholder`);
+    logger.warn(`Legacy preset ${presetName} has no favorite, uri, or spotifyUrl - creating placeholder`);
   }
 
   const converted: PresetWithLegacy = {
@@ -74,7 +85,7 @@ export function convertLegacyPreset(legacy: LegacyPreset, presetName: string): P
     }
   };
 
-  debugManager.debug('presets', `Converted legacy preset ${presetName}:`, {
+  debugManager.trace('presets', `Converted legacy preset ${presetName}:`, {
     originalPlayers: legacy.players.length,
     coordinator: coordinator.roomName,
     hasPlayMode: !!legacy.playMode,
@@ -94,7 +105,7 @@ export function tryConvertPreset(data: unknown, presetName: string): Preset | Pr
   const presetData = data as Record<string, unknown>;
   
   // Check if it's already in the new format
-  if (typeof presetData.uri === 'string') {
+  if (typeof presetData['uri'] === 'string') {
     debugManager.debug('presets', `Preset ${presetName} is already in new format`);
     return presetData as unknown as Preset;
   }

@@ -2,9 +2,12 @@ import winston from 'winston';
 import pino from 'pino';
 
 // Determine environment and logger preference
-const isDevelopment = !process.env.NODE_ENV || process.env.NODE_ENV === '' || process.env.NODE_ENV === 'development';
-const loggerType = process.env.LOGGER?.toLowerCase() || (isDevelopment ? 'winston' : 'pino');
-const logLevel = process.env.LOG_LEVEL || (isDevelopment ? 'debug' : 'info');
+const isDevelopment = !process.env['NODE_ENV'] || process.env['NODE_ENV'] === '' || process.env['NODE_ENV'] === 'development';
+const isUnitTest = process.env['LOG_LEVEL'] === 'silent';
+const allowedLoggerTypes = ['console', 'winston', 'pino'];
+const loggerRequested = process.env['LOGGER']?.toLowerCase();
+const loggerType = isUnitTest ? 'console' : (allowedLoggerTypes.includes(loggerRequested || '') ? loggerRequested : (isDevelopment ? 'winston' : 'pino'));
+const logLevel = process.env['LOG_LEVEL'] || (isDevelopment ? 'debug' : 'info');
 
 // Custom log levels for Winston: error < warn < info < debug < trace
 // Note: Winston uses ascending numbers for less important levels
@@ -22,8 +25,8 @@ const customLevels = {
     warn: 'yellow',
     info: 'green',
     debug: 'blue',
-    trace: 'gray',
-    wall: 'gray'
+    trace: 'cyan',
+    wall: 'cyan'
   }
 };
 
@@ -37,6 +40,7 @@ interface Logger {
   wall?: (message: string, ...args: unknown[]) => void;  // Alias for trace (backward compatibility)
   always: (message: string, ...args: unknown[]) => void;  // Always logs regardless of level
   level?: string;
+  readonly type: string;  // The actual logger type being used (winston, pino, console)
 }
 
 let logger: Logger;
@@ -94,9 +98,10 @@ if (loggerType === 'winston') {
     set level(level: string) { 
       // Map 'trace' to 'trace' and 'wall' to 'trace' for consistency
       winstonLogger.level = (level === 'wall') ? 'trace' : level; 
-    }
+    },
+    type: 'winston'
   };
-} else {
+} else if (loggerType === 'pino') {
   // Use Pino (default for production)
   const pinoLogger = pino({
     level: logLevel === 'wall' ? 'trace' : logLevel,  // Map wall to trace
@@ -183,8 +188,38 @@ if (loggerType === 'winston') {
       }
     },
     get level() { return pinoLogger.level; },
-    set level(level: string) { pinoLogger.level = level === 'wall' ? 'trace' : level; }
+    set level(level: string) { pinoLogger.level = level === 'wall' ? 'trace' : level; },
+    type: 'pino'
+  };
+} else if (loggerType === 'console') {
+  // Use simple console logger for unit tests - no persistent resources
+  logger = {
+    error: () => {}, // Silent in unit tests
+    warn: () => {},  // Silent in unit tests
+    info: () => {},  // Silent in unit tests
+    debug: () => {}, // Silent in unit tests
+    trace: () => {}, // Silent in unit tests
+    always: (message: string, ...args: unknown[]) => {
+      console.log(`[TEST] ${message}`, ...args);
+    },
+    level: 'silent',
+    type: 'console'
+  };
+} else {
+  // Fallback to console logger
+  logger = {
+    error: () => {},
+    warn: () => {},
+    info: () => {},
+    debug: () => {},
+    trace: () => {},
+    always: (message: string, ...args: unknown[]) => {
+      console.log(message, ...args);
+    },
+    level: 'info',
+    type: 'console'
   };
 }
 
 export default logger;
+export { loggerType };

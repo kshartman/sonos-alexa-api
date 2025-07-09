@@ -55,6 +55,7 @@ export interface LegacyPreset {
   state?: 'stopped' | 'playing' | 'paused';
   favorite?: string;
   uri?: string;
+  spotifyUrl?: string; // New field for Spotify share URLs
   playMode?: {
     shuffle?: boolean;
     repeat?: 'none' | 'all' | 'one';
@@ -95,6 +96,8 @@ export interface Config {
   readonly version: string;
   // Build date
   readonly buildDate: string;
+  // Actual logger type being used (winston, pino, or console)
+  readonly loggerType: string;
   // From settings.json
   host?: string;
   auth?: {
@@ -117,6 +120,8 @@ export interface Config {
     clientId: string;
     clientSecret: string;
     refreshToken?: string;
+    redirectUri?: string;
+    scopes?: string[];
   };
   library?: {
     randomQueueLimit?: number;
@@ -159,16 +164,24 @@ export interface MusicSearchSuccessResponse {
   artist?: string;
   album?: string;
   service: string;
+  message?: string;
 }
 
-export interface StateChangeEvent {
-  type: 'device-state-change';
-  data: {
-    room: string;
-    deviceId: string;
-    state: SonosState;
-    previousState?: Partial<SonosState>;
-  };
+export interface LibrarySearchResult {
+  title: string;
+  artist?: string;
+  album?: string;
+  uri: string;
+  id: string;
+  type: 'track' | 'album' | 'station' | 'artist';
+}
+
+export interface LibrarySearchSuccessResponse {
+  status: 'success';
+  service: string;
+  type: 'song' | 'album' | 'station' | 'artist';
+  query: string;
+  results: LibrarySearchResult[];
 }
 
 export interface RouteParams {
@@ -190,6 +203,7 @@ export interface BrowseItem {
   artist?: string;
   album?: string;
   metadata?: string;
+  desc?: string; // DIDL-Lite desc field containing tokens
 }
 
 export interface BrowseResult {
@@ -197,4 +211,40 @@ export interface BrowseResult {
   startIndex: number;
   numberReturned: number;
   totalMatches: number;
+}
+
+// Additional common types to reduce duplication
+export interface QueueItem {
+  title: string;
+  artist: string;
+  album: string;
+  albumArtUri?: string;
+  uri?: string;
+}
+
+export interface PandoraStation {
+  stationId: string;
+  stationName: string;
+  isQuickMix?: boolean;
+  isThumbprint?: boolean;
+  isUserCreated?: boolean;
+  isInSonosFavorites?: boolean;
+  
+  // Properties from Pandora API responses
+  apiProperties?: {
+    stationToken?: string;
+    artUrl?: string;
+    type?: 'artist' | 'song' | 'genre';
+  };
+  
+  // Properties from Sonos favorites
+  favoriteProperties?: {
+    uri: string;
+    sessionNumber: number;
+  };
+}
+
+// Helper function for consistent error objects
+export function createError(status: number, message: string): { status: number; message: string } {
+  return { status, message };
 }

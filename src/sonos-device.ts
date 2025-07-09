@@ -7,6 +7,15 @@ import { errorMessageIncludes } from './utils/error-helper.js';
 import type { DeviceInfo, SonosState, SonosTrack, SonosService, Preset, BrowseResult, BrowseItem } from './types/sonos.js';
 import type { PresetWithLegacy } from './utils/preset-converter.js';
 import type { SonosDiscovery } from './discovery.js';
+import type { 
+  TransportInfo, 
+  PositionInfo, 
+  MediaInfo,
+  TransportSettings, 
+  CrossfadeMode,
+  VolumeResponse,
+  MuteResponse
+} from './types/soap-responses.js';
 
 const SERVICES: Record<string, SonosService> = {
   AVTransport: {
@@ -44,6 +53,11 @@ interface DiscoveredService {
   SCPDURL: string;
 }
 
+/**
+ * Represents a Sonos device with control capabilities.
+ * Handles SOAP requests, UPnP subscriptions, and state management.
+ * Emits events for state changes and content updates.
+ */
 export class SonosDevice extends EventEmitter {
   public readonly id: string;
   public readonly modelName: string;
@@ -56,6 +70,11 @@ export class SonosDevice extends EventEmitter {
   
   private xmlParser: XMLParser;
 
+  /**
+   * Creates a new Sonos device instance.
+   * @param deviceInfo - Device information from discovery
+   * @param location - Device location URL
+   */
   constructor(deviceInfo: DeviceInfo, location: string) {
     super();
     
@@ -87,6 +106,11 @@ export class SonosDevice extends EventEmitter {
     });
   }
 
+  /**
+   * Subscribes to UPnP events for state updates.
+   * Only subscribes to AVTransport and RenderingControl services.
+   * Portable devices subscribe to GroupRenderingControl instead.
+   */
   async subscribe(): Promise<void> {
     const discovery = global.discovery;
     if (!discovery) {
@@ -101,18 +125,18 @@ export class SonosDevice extends EventEmitter {
       let targetBaseUrl = this.baseUrl;
       
       if (coordinator && coordinator.id !== this.id) {
-        logger.info(`${this.roomName}: This device is part of a stereo pair/group. Using coordinator ${coordinator.roomName} for subscriptions.`);
+        logger.debug(`${this.roomName}: This device is part of a stereo pair/group. Using coordinator ${coordinator.roomName} for subscriptions.`);
         // targetDevice = coordinator;
         targetBaseUrl = coordinator.baseUrl;
       }
       
       // Discover available services from the target device
       const services = await targetDevice.discoverServices();
-      logger.info(`${targetDevice.roomName}: Found ${services.length} services from device description`);
+      logger.debug(`${targetDevice.roomName}: Found ${services.length} services from device description`);
       
       // Log all discovered services
       services.forEach(service => {
-        logger.info(`${targetDevice.roomName}: Service: ${service.serviceType}, EventURL: ${service.eventSubURL}`);
+        logger.debug(`${targetDevice.roomName}: Service: ${service.serviceType}, EventURL: ${service.eventSubURL}`);
       });
       
       // Subscribe to services that support events
@@ -136,7 +160,7 @@ export class SonosDevice extends EventEmitter {
               : `/${service.eventSubURL}`;
             // Subscribe using this device's ID but the coordinator's URL
             await discovery.subscribeToDevice(targetBaseUrl, eventUrl, this.id);
-            logger.info(`${this.roomName}: Successfully subscribed to ${serviceName} at ${eventUrl} via ${targetDevice.roomName}`);
+            logger.debug(`${this.roomName}: Successfully subscribed to ${serviceName} at ${eventUrl} via ${targetDevice.roomName}`);
             subscribedCount++;
           } catch (err) {
             logger.warn(`${this.roomName}: Failed to subscribe to ${serviceName}:`, err);
@@ -151,14 +175,14 @@ export class SonosDevice extends EventEmitter {
       }
       
       if (subscribedCount === 0 && coordinator && coordinator.id !== this.id) {
-        logger.info(`${this.roomName}: This is a stereo pair member. Events will be handled by coordinator ${coordinator.roomName}.`);
+        logger.debug(`${this.roomName}: This is a stereo pair member. Events will be handled by coordinator ${coordinator.roomName}.`);
         // For stereo pair members, we don't need to throw an error - they get events from their coordinator
         return;
       } else if (subscribedCount === 0) {
         throw new Error(`${this.roomName}: Failed to subscribe to any UPnP events`);
       }
       
-      logger.info(`${this.roomName}: Subscribed to ${subscribedCount} UPnP event services`);
+      logger.debug(`${this.roomName}: Subscribed to ${subscribedCount} UPnP event services`);
       
       // Get initial state
       await this.updateState();
@@ -168,6 +192,10 @@ export class SonosDevice extends EventEmitter {
     }
   }
 
+  /**
+   * Discovers available UPnP services from the device description.
+   * @returns Array of discovered services with their endpoints
+   */
   async discoverServices(): Promise<DiscoveredService[]> {
     const deviceDescUrl = `${this.baseUrl}/xml/device_description.xml`;
     
@@ -304,7 +332,7 @@ export class SonosDevice extends EventEmitter {
     }
   }
 
-  private parseTrackInfo(positionInfo: Record<string, unknown>): SonosTrack | null {
+  private parseTrackInfo(positionInfo: PositionInfo): SonosTrack | null {
     if (!positionInfo.TrackMetaData || positionInfo.TrackMetaData === 'NOT_IMPLEMENTED') {
       logger.debug(`${this.roomName}: No track metadata available (TrackMetaData: ${positionInfo.TrackMetaData})`);
       return null;
@@ -399,6 +427,10 @@ export class SonosDevice extends EventEmitter {
   }
 
   // AVTransport actions
+  /**
+   * Starts playback.
+   * @throws Error if SOAP request fails
+   */
   async play(): Promise<void> {
     await this.soap('AVTransport', 'Play', {
       InstanceID: 0,
@@ -406,30 +438,51 @@ export class SonosDevice extends EventEmitter {
     });
   }
 
+  /**
+   * Pauses playback.
+   * @throws Error if SOAP request fails
+   */
   async pause(): Promise<void> {
     await this.soap('AVTransport', 'Pause', {
       InstanceID: 0
     });
   }
 
+  /**
+   * Stops playback.
+   * @throws Error if SOAP request fails
+   */
   async stop(): Promise<void> {
     await this.soap('AVTransport', 'Stop', {
       InstanceID: 0
     });
   }
 
+  /**
+   * Skips to the next track.
+   * @throws Error if SOAP request fails
+   */
   async next(): Promise<void> {
     await this.soap('AVTransport', 'Next', {
       InstanceID: 0
     });
   }
 
+  /**
+   * Goes to the previous track.
+   * @throws Error if SOAP request fails
+   */
   async previous(): Promise<void> {
     await this.soap('AVTransport', 'Previous', {
       InstanceID: 0
     });
   }
 
+  /**
+   * Seeks to a specific position in the current track or to a specific track.
+   * @param positionOrTrack - Time position (HH:MM:SS) or track number
+   * @param elapsedTime - Optional elapsed time when seeking to track number
+   */
   async seek(positionOrTrack: string | number, elapsedTime?: number): Promise<void> {
     if (typeof positionOrTrack === 'number' && elapsedTime !== undefined) {
       // Seek to track number first
@@ -462,6 +515,12 @@ export class SonosDevice extends EventEmitter {
     return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   }
 
+  /**
+   * Sets the transport URI for playback.
+   * Used for playing content or joining groups.
+   * @param uri - The URI to play (content URI or x-rincon: for grouping)
+   * @param metadata - Optional DIDL-Lite metadata for the content
+   */
   async setAVTransportURI(uri: string, metadata = ''): Promise<void> {
     await this.soap('AVTransport', 'SetAVTransportURI', {
       InstanceID: 0,
@@ -470,34 +529,43 @@ export class SonosDevice extends EventEmitter {
     });
   }
 
-  /* eslint-disable @typescript-eslint/no-explicit-any */
-  // ANY IS CORRECT: These methods return varying SOAP response structures
-  async getTransportInfo(): Promise<any> {
+  async getTransportInfo(): Promise<TransportInfo> {
     return this.soap('AVTransport', 'GetTransportInfo', {
       InstanceID: 0
     });
   }
 
-  async getPositionInfo(): Promise<any> {
+  async getPositionInfo(): Promise<PositionInfo> {
     return this.soap('AVTransport', 'GetPositionInfo', {
       InstanceID: 0
     });
   }
 
-  async getTransportSettings(): Promise<any> {
+  async getMediaInfo(): Promise<MediaInfo> {
+    return this.soap('AVTransport', 'GetMediaInfo', {
+      InstanceID: 0
+    });
+  }
+
+  async getTransportSettings(): Promise<TransportSettings> {
     return this.soap('AVTransport', 'GetTransportSettings', {
       InstanceID: 0
     });
   }
 
-  async getCrossfadeMode(): Promise<any> {
+  async getCrossfadeMode(): Promise<CrossfadeMode> {
     return this.soap('AVTransport', 'GetCrossfadeMode', {
       InstanceID: 0
     });
   }
-  /* eslint-enable @typescript-eslint/no-explicit-any */
+   
 
   // RenderingControl actions
+  /**
+   * Sets the device volume.
+   * @param level - Volume level (0-100), automatically clamped to valid range
+   * @throws Error if SOAP request fails
+   */
   async setVolume(level: number): Promise<void> {
     const clampedLevel = Math.max(0, Math.min(100, level));
     await this.soap('RenderingControl', 'SetVolume', {
@@ -507,15 +575,18 @@ export class SonosDevice extends EventEmitter {
     });
   }
 
-  /* eslint-disable @typescript-eslint/no-explicit-any */
-  async getVolume(): Promise<any> { // ANY IS CORRECT: SOAP returns dynamic XML response structure
+  async getVolume(): Promise<VolumeResponse> {
     return this.soap('RenderingControl', 'GetVolume', {
       InstanceID: 0,
       Channel: 'Master'
     });
   }
-  /* eslint-enable @typescript-eslint/no-explicit-any */
 
+  /**
+   * Sets the mute state.
+   * @param mute - True to mute, false to unmute
+   * @throws Error if SOAP request fails
+   */
   async setMute(mute: boolean): Promise<void> {
     await this.soap('RenderingControl', 'SetMute', {
       InstanceID: 0,
@@ -524,14 +595,12 @@ export class SonosDevice extends EventEmitter {
     });
   }
 
-  /* eslint-disable @typescript-eslint/no-explicit-any */
-  async getMute(): Promise<any> { // ANY IS CORRECT: SOAP returns dynamic XML response structure
+  async getMute(): Promise<MuteResponse> {
     return this.soap('RenderingControl', 'GetMute', {
       InstanceID: 0,
       Channel: 'Master'
     });
   }
-  /* eslint-enable @typescript-eslint/no-explicit-any */
 
   // Group management - these will be overridden by discovery system
   getCoordinator(): SonosDevice {
@@ -559,7 +628,57 @@ export class SonosDevice extends EventEmitter {
   }
 
   // Utility methods
+  /**
+   * Plays a specific URI with automatic handling for different content types.
+   * Handles special cases like playlists, containers, and queue-based content.
+   * @param uri - The content URI to play
+   * @param metadata - Optional DIDL-Lite metadata
+   * @param discovery - Optional discovery instance for coordinator lookup
+   */
   async playUri(uri: string, metadata = '', discovery?: SonosDiscovery): Promise<void> {
+    // Handle saved queue URIs (file:///jffs/settings/savedqueues.rsq#ID)
+    // These are Sonos playlists that need to be loaded to the queue
+    if (uri.startsWith('file:///jffs/settings/savedqueues.rsq#')) {
+      logger.debug(`${this.roomName}: handling saved queue URI by loading to queue`);
+      
+      // First ensure we're coordinator if needed
+      const hasTopologyData = discovery && discovery.getZones().length > 0;
+      if (!hasTopologyData) {
+        // Wait briefly for topology data
+        for (let i = 0; i < 3; i++) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+          if (discovery && discovery.getZones().length > 0) break;
+        }
+      }
+      
+      const isCurrentlyCoordinator = discovery ? discovery.isCoordinator(this.id) : true;
+      if (!isCurrentlyCoordinator) {
+        logger.debug(`${this.roomName}: becoming coordinator before queue operation`);
+        try {
+          await this.becomeCoordinatorOfStandaloneGroup();
+        } catch (error) {
+          logger.warn(`${this.roomName}: becomeCoordinatorOfStandaloneGroup failed: ${(error as Error).message}`);
+        }
+      }
+      
+      // Clear the queue
+      logger.debug(`${this.roomName}: clearing queue`);
+      await this.clearQueue();
+      
+      // Add the saved queue to the queue
+      logger.debug(`${this.roomName}: adding saved queue to queue: ${uri}`);
+      await this.addURIToQueue(uri, metadata);
+      
+      // Play from the queue
+      const deviceId = this.id.replace('uuid:', '');
+      const queueUri = `x-rincon-queue:${deviceId}#0`;
+      logger.debug(`${this.roomName}: setting AVTransport to queue: ${queueUri}`);
+      
+      await this.setAVTransportURI(queueUri, '');
+      await this.play();
+      return;
+    }
+    
     // Handle x-rincon-playlist: URIs for music library playlists
     // These need special handling - we browse the playlist and add its contents to the queue
     if (uri.startsWith('x-rincon-playlist:')) {
@@ -695,7 +814,7 @@ export class SonosDevice extends EventEmitter {
     
     const isCurrentlyCoordinator = discovery ? discovery.isCoordinator(this.id) : this.isCoordinator();
     
-    logger.info(`${this.roomName}: hasTopologyData=${hasTopologyData}, isCoordinator=${isCurrentlyCoordinator}`);
+    logger.debug(`${this.roomName}: hasTopologyData=${hasTopologyData}, isCoordinator=${isCurrentlyCoordinator}`);
     
     if (hasTopologyData && !isCurrentlyCoordinator) {
       // We have topology data and know we're not coordinator - break out
@@ -928,13 +1047,13 @@ export class SonosDevice extends EventEmitter {
         // We're not the coordinator, find who is and delegate
         const coordinator = discovery.getCoordinator(this.id);
         if (coordinator && coordinator.id !== this.id) {
-          logger.info(`${this.roomName}: Delegating group volume to coordinator ${coordinator.roomName}`);
+          logger.debug(`${this.roomName}: Delegating group volume to coordinator ${coordinator.roomName}`);
           return coordinator.setGroupVolume(level);
         }
       }
       
       // We are the coordinator or can't find one, use regular volume
-      logger.info(`${this.roomName}: Using regular volume as fallback`);
+      logger.debug(`${this.roomName}: Using regular volume as fallback`);
       await this.setVolume(clampedLevel);
     }
   }
@@ -949,16 +1068,28 @@ export class SonosDevice extends EventEmitter {
     await this.play();
   }
 
-  // Browse ContentDirectory for items
-  async browse(objectId: string, startIndex = 0, limit = 100): Promise<BrowseResult> {
-    const result = await this.soap('ContentDirectory', 'Browse', {
+  // Browse ContentDirectory for items - returns raw SOAP response
+  async browseRaw(
+    objectId: string,
+    browseFlag: 'BrowseDirectChildren' | 'BrowseMetadata' = 'BrowseDirectChildren',
+    filter = '*',
+    startIndex = 0,
+    limit = 100,
+    sortCriteria = ''
+  ): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    return this.soap('ContentDirectory', 'Browse', {
       ObjectID: objectId,
-      BrowseFlag: 'BrowseDirectChildren',
-      Filter: '*',
+      BrowseFlag: browseFlag,
+      Filter: filter,
       StartingIndex: startIndex,
       RequestedCount: limit,
-      SortCriteria: ''
+      SortCriteria: sortCriteria
     });
+  }
+
+  // Browse ContentDirectory for items - returns parsed BrowseResult
+  async browse(objectId: string, startIndex = 0, limit = 100): Promise<BrowseResult> {
+    const result = await this.browseRaw(objectId, 'BrowseDirectChildren', '*', startIndex, limit, '');
 
     // Parse the DIDL-Lite XML response
     const items: BrowseItem[] = [];
@@ -990,7 +1121,8 @@ export class SonosDevice extends EventEmitter {
               title: container['dc:title'],
               itemType: 'container',
               uri: container.res ? container.res['#text'] || container.res : '',
-              metadata: result.Result // Store original DIDL-Lite for playback
+              metadata: result.Result, // Store original DIDL-Lite for playback
+              desc: container.desc || container['r:description'] || container['desc'] // Extract desc field
             });
           }
         }
@@ -1006,7 +1138,8 @@ export class SonosDevice extends EventEmitter {
               artist: item['dc:creator'],
               album: item['upnp:album'],
               uri: item.res ? (item.res['#text'] || item.res) : '',
-              metadata: result.Result // Store original DIDL-Lite for playback
+              metadata: result.Result, // Store original DIDL-Lite for playback
+              desc: item.desc || item['r:description'] || item['desc'] // Extract desc field
             });
           }
         }
@@ -1048,6 +1181,244 @@ export class SonosDevice extends EventEmitter {
       numberReturned: result.numberReturned,
       totalMatches: result.totalMatches
     };
+  }
+
+  /**
+   * List all music service accounts configured on the device
+   * @deprecated Not supported on S2 systems - returns 405 Method Not Allowed
+   * Use favorites-based account extraction instead (see AccountService)
+   * @returns Empty array (method kept for backwards compatibility)
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async listAccounts(): Promise<any[]> {
+    logger.warn(`${this.roomName}: Status:ListAccounts is not supported on S2 systems`);
+    return [];
+  }
+
+
+  /**
+   * Search the content directory
+   * @param containerId - Container to search in
+   * @param searchCriteria - Search criteria string
+   * @param filter - Which metadata to return (* for all)
+   * @param startingIndex - Starting index for pagination
+   * @param requestedCount - Number of items to return
+   * @param sortCriteria - Sort criteria
+   * @returns SOAP response containing Result XML and counts
+   */
+  async searchContentDirectory(
+    containerId: string,
+    searchCriteria: string,
+    filter = '*',
+    startingIndex = 0,
+    requestedCount = 100,
+    sortCriteria = ''
+  ): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    return this.soap('ContentDirectory', 'Search', {
+      ContainerID: containerId,
+      SearchCriteria: searchCriteria,
+      Filter: filter,
+      StartingIndex: startingIndex,
+      RequestedCount: requestedCount,
+      SortCriteria: sortCriteria
+    });
+  }
+
+  /**
+   * Delete a content directory object (e.g., favorite)
+   * @param objectId - The object ID to delete
+   * @returns SOAP response
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async destroyObject(objectId: string): Promise<any> {
+    return this.soap('ContentDirectory', 'DestroyObject', {
+      ObjectID: objectId
+    });
+  }
+
+  /**
+   * Create a new object in the content directory
+   * @param containerId - Container to create object in
+   * @param elements - Object metadata
+   * @returns SOAP response with new object ID and result
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async createObject(containerId: string, elements: string): Promise<any> {
+    return this.soap('ContentDirectory', 'CreateObject', {
+      ContainerID: containerId,
+      Elements: elements
+    });
+  }
+
+
+  /**
+   * Add multiple URIs to queue
+   * @param uris - Array of URIs to add
+   * @param metadatas - Array of metadata strings
+   * @param containerId - Container ID for the items
+   * @param desiredFirstTrackNumber - Position in queue (0 = end)
+   * @param enqueueAsNext - Whether to add as next items
+   * @returns SOAP response with new queue info
+   */
+  async addMultipleURIsToQueue(
+    uris: string[],
+    metadatas: string[],
+    containerId: string,
+    desiredFirstTrackNumber = 0,
+    enqueueAsNext = true
+  ): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    return this.soap('AVTransport', 'AddMultipleURIsToQueue', {
+      InstanceID: 0,
+      UpdateID: 0,
+      NumberOfURIs: uris.length,
+      EnqueuedURIs: uris.join(' '),
+      EnqueuedURIsMetaData: metadatas.join(' '),
+      ContainerURI: containerId,
+      ContainerMetaData: '',
+      DesiredFirstTrackNumberEnqueued: desiredFirstTrackNumber,
+      EnqueueAsNext: enqueueAsNext ? 1 : 0
+    });
+  }
+
+  /**
+   * Remove tracks from queue
+   * @param startingIndex - Starting position (1-based)
+   * @param numberOfTracks - Number of tracks to remove
+   * @returns SOAP response
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async removeTrackRangeFromQueue(startingIndex: number, numberOfTracks: number): Promise<any> {
+    return this.soap('AVTransport', 'RemoveTrackRangeFromQueue', {
+      InstanceID: 0,
+      UpdateID: 0,
+      StartingIndex: startingIndex,
+      NumberOfTracks: numberOfTracks
+    });
+  }
+
+  /**
+   * Reorder tracks in queue
+   * @param startingIndex - Starting position of tracks to move (1-based)
+   * @param numberOfTracks - Number of tracks to move
+   * @param insertBefore - Position to insert before (1-based)
+   * @returns SOAP response
+   */
+  async reorderTracksInQueue(
+    startingIndex: number,
+    numberOfTracks: number,
+    insertBefore: number
+  ): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+    return this.soap('AVTransport', 'ReorderTracksInQueue', {
+      InstanceID: 0,
+      UpdateID: 0,
+      StartingIndex: startingIndex,
+      NumberOfTracks: numberOfTracks,
+      InsertBefore: insertBefore
+    });
+  }
+
+  /**
+   * Save current queue as a Sonos playlist
+   * @param title - Playlist title
+   * @returns SOAP response with assigned object ID
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async saveQueue(title: string): Promise<any> {
+    return this.soap('AVTransport', 'SaveQueue', {
+      InstanceID: 0,
+      Title: title,
+      ObjectID: ''
+    });
+  }
+
+  // RenderingControl extended methods
+  /**
+   * Get bass level
+   * @returns SOAP response with CurrentBass value
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async getBass(): Promise<any> {
+    return this.soap('RenderingControl', 'GetBass', {
+      InstanceID: 0,
+      Channel: 'Master'
+    });
+  }
+
+  /**
+   * Set bass level
+   * @param level - Bass level (-10 to +10)
+   * @returns SOAP response
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async setBass(level: number): Promise<any> {
+    return this.soap('RenderingControl', 'SetBass', {
+      InstanceID: 0,
+      DesiredBass: Math.max(-10, Math.min(10, level))
+    });
+  }
+
+  /**
+   * Get treble level
+   * @returns SOAP response with CurrentTreble value
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async getTreble(): Promise<any> {
+    return this.soap('RenderingControl', 'GetTreble', {
+      InstanceID: 0,
+      Channel: 'Master'
+    });
+  }
+
+  /**
+   * Set treble level
+   * @param level - Treble level (-10 to +10)
+   * @returns SOAP response
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async setTreble(level: number): Promise<any> {
+    return this.soap('RenderingControl', 'SetTreble', {
+      InstanceID: 0,
+      DesiredTreble: Math.max(-10, Math.min(10, level))
+    });
+  }
+
+  /**
+   * Get loudness setting
+   * @returns SOAP response with CurrentLoudness value
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async getLoudness(): Promise<any> {
+    return this.soap('RenderingControl', 'GetLoudness', {
+      InstanceID: 0,
+      Channel: 'Master'
+    });
+  }
+
+  /**
+   * Set loudness on/off
+   * @param enabled - Whether loudness is enabled
+   * @returns SOAP response
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async setLoudness(enabled: boolean): Promise<any> {
+    return this.soap('RenderingControl', 'SetLoudness', {
+      InstanceID: 0,
+      Channel: 'Master',
+      DesiredLoudness: enabled ? 1 : 0
+    });
+  }
+
+  // MusicServices methods
+  /**
+   * List available music services
+   * @returns SOAP response with AvailableServiceDescriptorList
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async listAvailableServices(): Promise<any> {
+    // Note: MusicServices doesn't have a pre-defined service constant
+    // We need to make a direct SOAP call
+    const url = `${this.baseUrl}/MusicServices/Control`;
+    return soapRequest(url, 'urn:schemas-upnp-org:service:MusicServices:1', 'ListAvailableServices', {});
   }
 
 }

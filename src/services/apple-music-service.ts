@@ -19,6 +19,11 @@ interface iTunesTrack {
   wrapperType?: string;
 }
 
+/**
+ * Apple Music service implementation.
+ * Uses iTunes Search API to find music content.
+ * No authentication required - uses public iTunes API.
+ */
 export class AppleMusicService extends MusicService {
   constructor() {
     const config: MusicServiceConfig = {
@@ -26,7 +31,7 @@ export class AppleMusicService extends MusicService {
       search: {
         album: 'https://itunes.apple.com/search?media=music&limit=1&entity=album&attribute=albumTerm&term=',
         song: 'https://itunes.apple.com/search?media=music&limit=50&entity=song&term=',
-        station: 'https://itunes.apple.com/search?media=music&limit=50&entity=musicArtist&term='
+        station: 'https://itunes.apple.com/search?media=music&limit=50&entity=song&term=' // Station search uses songs for genre-based results
       },
       metaStart: {
         album: '0004206calbum%3a',
@@ -48,6 +53,13 @@ export class AppleMusicService extends MusicService {
     super(config);
   }
 
+  /**
+   * Searches Apple Music/iTunes for content.
+   * @param type - Type of content to search for (album, song, or station)
+   * @param term - Search query (supports prefixes like artist:, album:, track:)
+   * @param country - Country code for localized results (default: 'US')
+   * @returns Array of search results
+   */
   async search(type: 'album' | 'song' | 'station', term: string, country = 'US'): Promise<MusicSearchResult[]> {
     try {
       const searchTerm = this.processSearchTerm(type, term);
@@ -70,7 +82,9 @@ export class AppleMusicService extends MusicService {
       const data: iTunesSearchResponse = await response.json();
       logger.debug(`Apple Music found ${data.resultCount} results`);
       
-      return data.results.map(track => this.mapResult(type, track));
+      // For station searches, we're actually getting song results, so map them as songs
+      const mapType = (type === 'station') ? 'song' : type;
+      return data.results.map(track => this.mapResult(mapType, track));
     } catch (error) {
       logger.error('Apple Music search failed:', error);
       throw new Error(`Apple Music search failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -92,15 +106,24 @@ export class AppleMusicService extends MusicService {
       title = track.artistName || '';
     }
     
-    return {
+    const result: MusicSearchResult = {
       id,
-      title,
-      artist: track.artistName,
-      album: track.collectionName,
-      duration: track.trackTimeMillis,
+      title
     };
+    
+    if (track.artistName) result.artist = track.artistName;
+    if (track.collectionName) result.album = track.collectionName;
+    if (track.trackTimeMillis) result.duration = track.trackTimeMillis;
+    
+    return result;
   }
 
+  /**
+   * Generates a Sonos-compatible URI for Apple Music content.
+   * @param type - Type of content (album, song, or station)
+   * @param result - Search result to generate URI for
+   * @returns Sonos URI string
+   */
   generateURI(type: 'album' | 'song' | 'station', result: MusicSearchResult): string {
     if (!this.account) {
       throw new Error('Apple Music account not configured');
@@ -115,6 +138,12 @@ export class AppleMusicService extends MusicService {
     }
   }
 
+  /**
+   * Generates DIDL-Lite metadata for Apple Music content.
+   * @param type - Type of content (album, song, or station)
+   * @param result - Search result to generate metadata for
+   * @returns DIDL-Lite XML string
+   */
   generateMetadata(type: 'album' | 'song' | 'station', result: MusicSearchResult): string {
     const metaId = this.config.metaStart[type] + result.id;
     const parentId = this.config.parent[type] + result.id;

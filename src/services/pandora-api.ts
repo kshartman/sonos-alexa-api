@@ -1,5 +1,8 @@
 import crypto from 'crypto';
+import { promises as fs, readFileSync } from 'fs';
+import path from 'path';
 import logger from '../utils/logger.js';
+import type { PandoraStation } from '../types/sonos.js';
 
 interface PartnerInfo {
   username: string;
@@ -37,17 +40,6 @@ interface UserLoginResult {
   userId: string;
 }
 
-export interface PandoraStation {
-  stationId: string;
-  stationName: string;
-  stationToken?: string;
-  artUrl?: string;
-  type?: 'artist' | 'song' | 'genre';
-  isUserCreated?: boolean;
-  isQuickMix?: boolean;
-  isThumbprint?: boolean;
-}
-
 export interface PandoraSearchResult {
   artists?: Array<{
     artistName: string;
@@ -79,10 +71,39 @@ export class PandoraAPI {
   private partnerInfo: PartnerInfo;
   private authData: AuthData | null = null;
   private static readonly ENDPOINT = '://tuner.pandora.com/services/json/';
+  
+  // Cache for station list
+  private stationListCache: { stations: PandoraStation[], timestamp: number } | null = null;
+  private static readonly CACHE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+  private static readonly STATION_CACHE_FILE = path.join('data', 'pandora-stations-cache.json');
+  private static stationCacheLoaded = false;
+  
+  // Bot detection backoff
+  private static lastLoginFailure: number = 0;
+  private static backoffHours: number = 0;
+  private static readonly INITIAL_BACKOFF = 24; // 24 hours
+  private static readonly MAX_BACKOFF = 48; // 48 hours
+  private static readonly BACKOFF_FILE = path.join('data', 'pandora-backoff.json');
+  private static backoffLoaded = false;
 
   constructor(username: string, password: string, partnerInfo?: Partial<PartnerInfo>) {
     this.username = username;
     this.password = password;
+    
+    // Load backoff state on first instance creation
+    if (!PandoraAPI.backoffLoaded) {
+      PandoraAPI.loadBackoffState().catch(error => {
+        logger.debug('Could not load backoff state:', error);
+      });
+    }
+    
+    // Load station cache on first instance creation
+    if (!PandoraAPI.stationCacheLoaded) {
+      PandoraAPI.stationCacheLoaded = true;
+      this.loadStationCache().catch(error => {
+        logger.debug('Could not load station cache:', error);
+      });
+    }
     
     // Default partner info for Android client
     this.partnerInfo = {
@@ -94,6 +115,58 @@ export class PandoraAPI {
       version: '5',
       ...partnerInfo
     };
+  }
+
+  private static async loadBackoffState(): Promise<void> {
+    if (PandoraAPI.backoffLoaded) {
+      return; // Already loaded
+    }
+    
+    try {
+      const data = await fs.readFile(PandoraAPI.BACKOFF_FILE, 'utf8');
+      const state = JSON.parse(data);
+      
+      if (state.lastLoginFailure && state.backoffHours) {
+        PandoraAPI.lastLoginFailure = state.lastLoginFailure;
+        PandoraAPI.backoffHours = state.backoffHours;
+        
+        // Check if backoff has expired
+        const hoursSinceFailure = (Date.now() - PandoraAPI.lastLoginFailure) / (1000 * 60 * 60);
+        if (hoursSinceFailure >= PandoraAPI.backoffHours) {
+          // Backoff expired, reset
+          PandoraAPI.lastLoginFailure = 0;
+          PandoraAPI.backoffHours = 0;
+          await PandoraAPI.saveBackoffState();
+          logger.info('Pandora backoff period has expired and been reset');
+        } else {
+          const remainingHours = Math.ceil(PandoraAPI.backoffHours - hoursSinceFailure);
+          logger.warn(`Pandora backoff loaded: ${remainingHours} hours remaining`);
+        }
+      }
+      
+      PandoraAPI.backoffLoaded = true;
+    } catch (_error) {
+      // File doesn't exist or is invalid, that's okay
+      PandoraAPI.backoffLoaded = true;
+    }
+  }
+  
+  private static async saveBackoffState(): Promise<void> {
+    try {
+      // Ensure data directory exists
+      await fs.mkdir('data', { recursive: true });
+      
+      const state = {
+        lastLoginFailure: PandoraAPI.lastLoginFailure,
+        backoffHours: PandoraAPI.backoffHours,
+        lastUpdate: new Date().toISOString()
+      };
+      
+      await fs.writeFile(PandoraAPI.BACKOFF_FILE, JSON.stringify(state, null, 2));
+      logger.debug('Pandora backoff state saved');
+    } catch (error) {
+      logger.error('Failed to save backoff state:', error);
+    }
   }
 
   private encrypt(password: string, data: string): string {
@@ -196,7 +269,7 @@ export class PandoraAPI {
         headers: {
           'Content-Type': 'application/json'
         },
-        body
+        body: body || undefined
       });
 
       const data: PandoraResponse = await response.json();
@@ -258,6 +331,21 @@ export class PandoraAPI {
   }
 
   async login(): Promise<void> {
+    // Ensure backoff state is loaded
+    if (!PandoraAPI.backoffLoaded) {
+      await PandoraAPI.loadBackoffState();
+    }
+    
+    // Check if we're in backoff period
+    if (PandoraAPI.lastLoginFailure > 0) {
+      const hoursSinceFailure = (Date.now() - PandoraAPI.lastLoginFailure) / (1000 * 60 * 60);
+      if (hoursSinceFailure < PandoraAPI.backoffHours) {
+        const remainingHours = Math.ceil(PandoraAPI.backoffHours - hoursSinceFailure);
+        logger.warn(`Pandora login blocked due to bot detection. Waiting ${remainingHours} more hours before retry.`);
+        throw new Error(`Pandora API is in backoff period. ${remainingHours} hours remaining.`);
+      }
+    }
+    
     try {
       logger.debug('Starting Pandora login process');
       const partnerData = await this.partnerLogin();
@@ -274,8 +362,32 @@ export class PandoraAPI {
       };
       
       logger.info('Successfully authenticated with Pandora');
+      
+      // Reset backoff on successful login
+      if (PandoraAPI.lastLoginFailure > 0 || PandoraAPI.backoffHours > 0) {
+        PandoraAPI.lastLoginFailure = 0;
+        PandoraAPI.backoffHours = 0;
+        await PandoraAPI.saveBackoffState();
+      }
     } catch (error) {
       logger.error('Pandora login failed:', error);
+      
+      // Check if this might be bot detection
+      const errorMessage = error instanceof Error ? error.message : '';
+      if (errorMessage.includes('Invalid username and/or password') || 
+          errorMessage.includes('1001') || 
+          errorMessage.includes('1002')) {
+        // Set or increase backoff
+        PandoraAPI.lastLoginFailure = Date.now();
+        if (PandoraAPI.backoffHours === 0) {
+          PandoraAPI.backoffHours = PandoraAPI.INITIAL_BACKOFF; // 24 hours
+        } else if (PandoraAPI.backoffHours < PandoraAPI.MAX_BACKOFF) {
+          PandoraAPI.backoffHours = Math.min(PandoraAPI.backoffHours * 1.5, PandoraAPI.MAX_BACKOFF); // Increase by 50%
+        }
+        logger.warn(`Possible Pandora bot detection. Setting backoff to ${PandoraAPI.backoffHours} hours.`);
+        await PandoraAPI.saveBackoffState();
+      }
+      
       throw new Error(`Failed to authenticate with Pandora: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
   }
@@ -307,7 +419,21 @@ export class PandoraAPI {
   }
 
   // Convenience methods for common operations
-  async getStationList(includeStationArtUrl = true): Promise<{ stations: PandoraStation[] }> {
+  async getStationList(includeStationArtUrl = true, forceRefresh = false): Promise<{ stations: PandoraStation[] }> {
+    // Load cache from disk if not in memory
+    if (!this.stationListCache) {
+      await this.loadStationCache();
+    }
+    
+    // Check cache validity
+    if (!forceRefresh && this.stationListCache && 
+        (Date.now() - this.stationListCache.timestamp) < PandoraAPI.CACHE_TTL) {
+      const ageMinutes = Math.round((Date.now() - this.stationListCache.timestamp) / 60000);
+      logger.debug(`Returning cached Pandora station list (${this.stationListCache.stations.length} stations, age: ${ageMinutes} minutes)`);
+      return { stations: this.stationListCache.stations };
+    }
+    
+    logger.debug('Fetching fresh Pandora station list from API');
     const response = await this.request('user.getStationList', { includeStationArtUrl });
     
     // Enhance station data with additional metadata
@@ -315,16 +441,33 @@ export class PandoraAPI {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       response.stations = response.stations.map((station: any) => {
         const enhanced: PandoraStation = {
-          ...station,
+          stationId: station.stationId,
+          stationName: station.stationName,
           isQuickMix: station.stationName === 'QuickMix' || station.isQuickMix === true,
           isThumbprint: station.stationName === 'Thumbprint Radio' || station.isThumbprint === true,
           // Stations without a specific type are typically user-created
           isUserCreated: !station.isQuickMix && !station.isThumbprint && 
                         station.stationName !== 'QuickMix' && 
-                        station.stationName !== 'Thumbprint Radio'
+                        station.stationName !== 'Thumbprint Radio',
+          // Store API-specific properties
+          apiProperties: {
+            stationToken: station.stationToken,
+            artUrl: station.artUrl,
+            type: station.type
+          }
         };
         return enhanced;
       });
+      
+      // Update cache
+      this.stationListCache = {
+        stations: response.stations,
+        timestamp: Date.now()
+      };
+      logger.info(`Cached ${response.stations.length} Pandora stations (TTL: 24 hours)`);
+      
+      // Save cache to disk
+      await this.saveStationCache();
     }
     
     return response;
@@ -333,16 +476,87 @@ export class PandoraAPI {
   async searchMusic(searchText: string): Promise<PandoraSearchResult> {
     return await this.request('music.search', { searchText });
   }
+  
+  // Cache persistence methods
+  private async loadStationCache(): Promise<void> {
+    try {
+      const cacheData = await fs.readFile(PandoraAPI.STATION_CACHE_FILE, 'utf-8');
+      const cache = JSON.parse(cacheData);
+      
+      // Validate cache structure
+      if (cache.stations && Array.isArray(cache.stations) && cache.timestamp) {
+        this.stationListCache = cache;
+        const ageMinutes = Math.round((Date.now() - cache.timestamp) / 60000);
+        logger.info(`Loaded Pandora station cache: ${cache.stations.length} stations (age: ${ageMinutes} minutes)`);
+      }
+    } catch (_error) {
+      // Cache doesn't exist or is invalid, will fetch fresh
+      logger.debug('No valid Pandora station cache found');
+    }
+  }
+  
+  private async saveStationCache(): Promise<void> {
+    if (!this.stationListCache) return;
+    
+    try {
+      await fs.writeFile(
+        PandoraAPI.STATION_CACHE_FILE,
+        JSON.stringify(this.stationListCache, null, 2)
+      );
+      logger.debug('Saved Pandora station cache to disk');
+    } catch (error) {
+      logger.error('Failed to save Pandora station cache:', error);
+    }
+  }
 
   async getGenreStations(): Promise<{ categories: PandoraGenreCategory[] }> {
     return await this.request('station.getGenreStations', {});
   }
 
   async createStation(musicToken: string, musicType: 'artist' | 'song'): Promise<PandoraStation> {
-    return await this.request('station.createStation', { musicToken, musicType });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const station: any = await this.request('station.createStation', { musicToken, musicType });
+    
+    // Transform to unified structure
+    return {
+      stationId: station.stationId,
+      stationName: station.stationName,
+      isQuickMix: station.stationName === 'QuickMix' || station.isQuickMix === true,
+      isThumbprint: station.stationName === 'Thumbprint Radio' || station.isThumbprint === true,
+      isUserCreated: true, // Created stations are user-created
+      apiProperties: {
+        stationToken: station.stationToken,
+        artUrl: station.artUrl,
+        type: musicType === 'song' ? 'song' : 'artist'
+      }
+    };
   }
 
   async addFeedback(stationToken: string, trackToken: string, isPositive: boolean): Promise<void> {
     await this.request('station.addFeedback', { stationToken, trackToken, isPositive });
+  }
+  
+  isInBackoff(): boolean {
+    // Check if backoff file exists and is still valid
+    try {
+      const backoffData = readFileSync(PandoraAPI.BACKOFF_FILE, 'utf-8');
+      const backoff = JSON.parse(backoffData);
+      const backoffEndTime = backoff.lastLoginFailure + (backoff.backoffHours * 60 * 60 * 1000);
+      return backoffEndTime > Date.now();
+    } catch {
+      return false;
+    }
+  }
+  
+  getBackoffRemaining(): number {
+    if (!this.isInBackoff()) return 0;
+    try {
+      const backoffData = readFileSync(PandoraAPI.BACKOFF_FILE, 'utf-8');
+      const backoff = JSON.parse(backoffData);
+      const backoffEndTime = backoff.lastLoginFailure + (backoff.backoffHours * 60 * 60 * 1000);
+      return Math.ceil((backoffEndTime - Date.now()) / (60 * 60 * 1000));
+    } catch {
+      return 0;
+    }
   }
 }

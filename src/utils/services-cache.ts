@@ -1,6 +1,9 @@
 import logger from './logger.js';
+import { scheduler } from './scheduler.js';
 import { XMLParser } from 'fast-xml-parser';
 import type { SonosDiscovery } from '../discovery.js';
+import { promises as fs } from 'fs';
+import path from 'path';
 
 interface ServiceInfo {
   id: number;
@@ -17,6 +20,7 @@ interface ServiceInfo {
   type: string;
   isTuneIn: boolean;
   isPersonalized: boolean;
+  isDiscovered?: boolean; // Flag for services discovered via alternate methods
 }
 
 export class ServicesCache {
@@ -24,7 +28,7 @@ export class ServicesCache {
   private lastRefresh: Date | null = null;
   private refreshInterval: number = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
   private discovery: SonosDiscovery;
-  private refreshTimer?: NodeJS.Timeout;
+  private readonly REFRESH_TASK_ID = 'services-cache-refresh';
 
   constructor(discovery: SonosDiscovery) {
     this.discovery = discovery;
@@ -34,27 +38,35 @@ export class ServicesCache {
     logger.info('Initializing services cache...');
     await this.refresh();
     
+    // Write cache to file for debugging
+    await this.writeCacheToFile();
+    
     // Set up automatic refresh timer
     this.scheduleNextRefresh();
   }
 
   private scheduleNextRefresh(): void {
     // Clear any existing timer
-    if (this.refreshTimer) {
-      clearTimeout(this.refreshTimer);
-    }
+    scheduler.clearTask(this.REFRESH_TASK_ID);
 
     // Schedule next refresh
-    this.refreshTimer = setTimeout(() => {
-      logger.info('Performing scheduled services cache refresh');
-      this.refresh().then(() => {
-        this.scheduleNextRefresh();
-      }).catch(error => {
-        logger.error('Failed to refresh services cache:', error);
-        // Retry in 1 hour if refresh fails
-        this.refreshTimer = setTimeout(() => this.scheduleNextRefresh(), 60 * 60 * 1000);
-      });
-    }, this.refreshInterval);
+    scheduler.scheduleTimeout(
+      this.REFRESH_TASK_ID,
+      async () => {
+        logger.info('Performing scheduled services cache refresh');
+        try {
+          await this.refresh();
+          await this.writeCacheToFile();
+          this.scheduleNextRefresh();
+        } catch (error) {
+          logger.error('Failed to refresh services cache:', error);
+          // Retry in 1 hour if refresh fails
+          scheduler.scheduleTimeout(`${this.REFRESH_TASK_ID}-retry`, () => this.scheduleNextRefresh(), 60 * 60 * 1000, { unref: true });
+        }
+      },
+      this.refreshInterval,
+      { unref: true }
+    );
   }
 
   async getServices(): Promise<Record<string, ServiceInfo>> {
@@ -76,20 +88,61 @@ export class ServicesCache {
     logger.info('Refreshing services cache...');
     
     try {
+      // Preserve any discovered services before refresh
+      const discoveredServices: Record<string, ServiceInfo> = {};
+      if (this.cache) {
+        Object.entries(this.cache).forEach(([id, service]) => {
+          if (service.isDiscovered) {
+            discoveredServices[id] = service;
+          }
+        });
+      }
+      
       const services = await this.fetchServicesFromDevices();
-      this.cache = services;
+      
+      // Merge discovered services back in
+      this.cache = { ...services, ...discoveredServices };
       this.lastRefresh = new Date();
       
-      const serviceCount = Object.keys(services).length;
-      logger.info(`Services cache refreshed successfully with ${serviceCount} services`);
+      const serviceCount = Object.keys(this.cache).length;
+      logger.info(`Services cache refreshed successfully with ${serviceCount} services (including ${Object.keys(discoveredServices).length} discovered)`);
       
       // Log some interesting services for debugging
-      const tuneInServices = Object.values(services).filter(s => s.isTuneIn);
-      const personalizedServices = Object.values(services).filter(s => s.isPersonalized);
+      const tuneInServices = Object.values(this.cache).filter(s => s.isTuneIn);
+      const personalizedServices = Object.values(this.cache).filter(s => s.isPersonalized);
       logger.debug(`Found ${tuneInServices.length} TuneIn services, ${personalizedServices.length} personalized services`);
     } catch (error) {
       logger.error('Failed to refresh services cache:', error);
       throw error;
+    }
+  }
+
+  private async writeCacheToFile(): Promise<void> {
+    if (!this.cache) {
+      logger.warn('Cannot write cache to file: cache is null');
+      return;
+    }
+    
+    try {
+      const dataDir = path.resolve(process.cwd(), 'data');
+      await fs.mkdir(dataDir, { recursive: true });
+      
+      const filePath = path.join(dataDir, 'services-cache.json');
+      const cacheData = {
+        lastRefresh: this.lastRefresh,
+        serviceCount: Object.keys(this.cache).length,
+        services: this.cache
+      };
+      
+      // Write to a temp file first then rename for atomicity
+      const tempPath = `${filePath}.tmp`;
+      await fs.writeFile(tempPath, JSON.stringify(cacheData, null, 2));
+      await fs.rename(tempPath, filePath);
+      
+      logger.info(`Services cache written to ${filePath} (${Object.keys(this.cache).length} services)`);
+    } catch (error) {
+      logger.error('Failed to write services cache to file:', error);
+      throw error; // Re-throw to ensure caller knows it failed
     }
   }
 
@@ -186,10 +239,16 @@ export class ServicesCache {
     const body = envelope?.['s:Body'] || envelope?.['SOAP-ENV:Body'];
     const response = body?.['u:ListAvailableServicesResponse'];
     const serviceListXml = response?.AvailableServiceDescriptorList;
+    const sessionIdList = response?.AvailableServiceTypeList;
     
     if (!serviceListXml) {
       logger.debug('No AvailableServiceDescriptorList found in SOAP response');
       return {};
+    }
+    
+    // Log session ID list if available (for debugging)
+    if (sessionIdList) {
+      logger.debug('AvailableServiceTypeList:', sessionIdList);
     }
     
     // The service list is HTML-encoded XML, so decode it
@@ -278,9 +337,56 @@ export class ServicesCache {
     };
   }
 
-  destroy(): void {
-    if (this.refreshTimer) {
-      clearTimeout(this.refreshTimer);
+  /**
+   * Add a discovered service ID mapping for an existing service.
+   * This is used when we find favorites with different service IDs than what's in the device list.
+   * For example, Spotify might be ID 12 in the device list but ID 3079 in an old favorite.
+   * 
+   * @param discoveredId - The service ID found in a favorite
+   * @param canonicalServiceName - The service name to map to (e.g., "Spotify")
+   */
+  async addDiscoveredServiceId(discoveredId: string, canonicalServiceName: string): Promise<void> {
+    if (!this.cache) {
+      await this.refresh();
     }
+
+    // Find the canonical service entry
+    const canonicalEntry = Object.values(this.cache!).find(
+      service => service.name.toLowerCase() === canonicalServiceName.toLowerCase()
+    );
+
+    if (!canonicalEntry) {
+      logger.warn(`Cannot add discovered service ID ${discoveredId}: service ${canonicalServiceName} not found`);
+      return;
+    }
+
+    // Check if this ID already exists
+    if (this.cache![discoveredId]) {
+      // If it already points to the same service, we're good
+      if (this.cache![discoveredId].name === canonicalEntry.name) {
+        return;
+      }
+      logger.warn(`Service ID ${discoveredId} already exists for ${this.cache![discoveredId].name}, not overwriting with ${canonicalServiceName}`);
+      return;
+    }
+
+    // Clone the canonical entry with the discovered ID
+    this.cache![discoveredId] = {
+      ...canonicalEntry,
+      id: parseInt(discoveredId, 10),
+      internalName: `${canonicalEntry.internalName} (App)`,
+      // Mark as a discovered mapping
+      isDiscovered: true
+    };
+
+    logger.info(`Added discovered service mapping: ${discoveredId} -> ${canonicalServiceName}`);
+    
+    // Update the cache file
+    await this.writeCacheToFile();
+  }
+
+  destroy(): void {
+    scheduler.clearTask(this.REFRESH_TASK_ID);
+    scheduler.clearTask(`${this.REFRESH_TASK_ID}-retry`);
   }
 }

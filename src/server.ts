@@ -42,10 +42,15 @@ const ttsService = new TTSService(config);
 // Create a temporary router variable that will be initialized later
 let router: ApiRouter;
 
-// Track discovery readiness
-discovery.on('device-found', () => {
+// Track discovery readiness and check if presets can be validated
+discovery.on('device-found', async () => {
   if (router && discovery.devices.size > 0) {
     router.updateReadiness('discovery', true);
+  }
+  
+  // Check if we can validate presets now that a new device was found
+  if (presetLoader && !presetLoader.isValidated()) {
+    await presetLoader.checkAndValidate();
   }
 });
 
@@ -61,7 +66,7 @@ const presetLoader = new PresetLoader(config.presetDir, discovery, (presetStats)
   if (router) {
     router.updateStartupInfo('presets', presetStats);
   }
-}, config);
+});
 
 // Now create the router with all dependencies
 router = new ApiRouter(discovery, config, presetLoader, defaultRoomManager, ttsService);
@@ -422,13 +427,13 @@ async function start(): Promise<void> {
       logger.always(`🎤 TTS IP: ${ttsHostIp} (configured)`);
     }
     
-    // Wait a bit for device discovery, then load presets
-    setTimeout(async () => {
-      debugManager.debug('presets', 'Loading presets with favorite resolution...');
+    // Wait for capable device discovery, then load presets
+    discovery.waitForFavoriteCapableDevice().then(async (result) => {
+      logger.info(`Loading presets (${result.deviceCount} devices found, capable device: ${result.hasCapableDevice ? 'yes' : 'no'})`);
       await presetLoader.init();
       
-      // Get all loaded presets for tracking
-      const allLoadedPresets = { ...config.presets, ...presetLoader.getAllPresets() };
+      // Get all loaded presets for tracking (use raw presets to avoid triggering validation)
+      const allLoadedPresets = { ...config.presets, ...presetLoader.getRawPresets() };
       
       // Generate default presets if enabled
       const defaultRoom = defaultRoomManager.getRoom();
@@ -445,7 +450,7 @@ async function start(): Promise<void> {
         }
       }
       
-      const totalPresets = Object.keys(config.presets).length + Object.keys(presetLoader.getAllPresets()).length;
+      const totalPresets = Object.keys(config.presets).length + Object.keys(presetLoader.getRawPresets()).length;
       
       // Startup status summary
       const devices = discovery.getAllDevices();
@@ -529,7 +534,13 @@ async function start(): Promise<void> {
       }).catch(error => {
         logger.error('Failed to initialize music library cache:', error);
       });
-    }, 2000); // Wait 2 seconds for initial device discovery
+    }).catch(error => {
+      logger.error('Failed to wait for capable device discovery:', error);
+      // Still try to load presets even if wait failed
+      presetLoader.init().catch(err => {
+        logger.error('Failed to initialize presets:', err);
+      });
+    });
     
     // Start HTTP server - always listen on all interfaces
     server.listen(config.port, '0.0.0.0', () => {

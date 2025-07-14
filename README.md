@@ -4,6 +4,8 @@ A modern, high-performance HTTP API for controlling Sonos speakers, designed for
 
 This is a complete TypeScript rewrite of the original [node-sonos-http-api](https://github.com/jishi/node-sonos-http-api), focused on speed, reliability, and minimal dependencies.
 
+**Version 1.5.0** adds Spotify integration with direct playback support and search capabilities via OAuth2.
+
 ## Key Features
 
 - ⚡ **Lightning fast** - Near-instant response times using native Node.js HTTP
@@ -11,12 +13,13 @@ This is a complete TypeScript rewrite of the original [node-sonos-http-api](http
 - 📦 **Minimal dependencies** - Just 2 runtime dependencies vs 50+ in legacy
 - 🔍 **TypeScript** - Full type safety with comprehensive error handling
 - 🐳 **Docker-first** - Production-ready container with health checks
-- 🎵 **Music services** - Apple Music, Pandora, local library search
+- 🎵 **Music services** - Apple Music, Spotify, Pandora, local library search
 - 🔊 **TTS support** - Multiple text-to-speech providers
 - 🏠 **Group control** - Manage speaker groups and stereo pairs
 - 🛡️ **Robust error handling** - Typed errors with automatic retry logic
 - 📊 **96% test coverage** - Comprehensive test suite
 - 🔐 **Secure** - Optional authentication with trusted network support
+- 🎧 **Spotify Integration** - Play tracks, albums, playlists with OAuth2 search
 
 ## Requirements
 
@@ -42,6 +45,13 @@ Typical response times:
 - Music search: <200ms
 - Group operations: <150ms
 
+## What's New in v1.6.0
+
+- **Enhanced Authentication Status** - New `/pandora/status` and `/spotify/status` endpoints show detailed auth state
+- **Proactive Token Refresh** - Spotify tokens now refresh automatically on startup when configured
+- **Server Summary JSON** - The `server-summary.sh` script now supports `--json` flag for structured output
+- **Deferred Preset Validation** - Presets validate only when used, preventing issues with devices discovered later
+
 ## Quick Start
 
 ### Docker (Recommended)
@@ -49,10 +59,10 @@ Typical response times:
 ```bash
 # Quick start with Docker
 docker run -d \
-  --name sonos-api \
+  --name sonos-alexa-api \
   --network host \
   -e DEFAULT_ROOM="Living Room" \
-  kshartman/sonos-alexa-api:latest
+  kshartman/sonos-alexa-api:v1.5.0
 
 # Or using Docker Compose (recommended)
 curl -O https://raw.githubusercontent.com/kshartman/sonos-alexa-api/main/docker-compose.example.yml
@@ -61,7 +71,7 @@ mv docker-compose.example.yml docker-compose.yml
 docker-compose up -d
 
 # View logs
-docker logs -f sonos-api
+docker logs -f sonos-alexa-api
 ```
 
 **Docker Hub**: [`kshartman/sonos-alexa-api`](https://hub.docker.com/r/kshartman/sonos-alexa-api)
@@ -356,7 +366,7 @@ curl http://localhost:5005/OfficeSpeakers/pandora/play/Classic%20Rock%20Radio
 - Station switching is reliable and takes about 3-5 seconds
 - Thumbs up/down functionality is supported
 - Station discovery works through both the unofficial API (if credentials are valid) and by browsing your Sonos favorites
-- Cached station information expires after 1 hour
+- Station cache is automatically refreshed: favorites every 5 minutes, API stations every 24 hours
 
 ### Troubleshooting: Ghost Pandora Favorites
 
@@ -378,6 +388,11 @@ cd scripts
 
 In this example, "Chicago Blues" has SN=3 while others have SN=25, indicating it's from an old account.
 
+**Note about Multiple Pandora Accounts**: While the example above assumes a single Pandora account per household, it's technically possible to have multiple valid Pandora accounts with different session numbers. However, this API makes a simplifying assumption:
+- **Favorites playback**: Preserves the original session number from each favorite, so multi-account favorites should work
+- **Direct station play** (`/pandora/play/`): Always uses the highest session number found, which may not work for stations from other accounts
+- This limitation exists because we cannot reliably determine which session numbers are currently valid without attempting to play content
+
 #### Fixing Ghost Favorites
 
 1. **Remove the old favorite** in the Sonos app:
@@ -396,7 +411,113 @@ In this example, "Chicago Blues" has SN=3 while others have SN=25, indicating it
    # All stations should now show the same SN
    ```
 
-The API automatically uses the highest session number found, but ghost favorites will still fail to play. It's best to clean them up for a better experience.
+When playing stations by name, the API automatically uses the highest session number found. Ghost favorites will still fail to play regardless of the method used. It's best to clean them up for a better experience.
+
+## Authentication Status Monitoring
+
+### Music Service Status Endpoints
+
+Monitor the authentication state of music services:
+
+```bash
+# Check Pandora status
+curl http://localhost:5005/pandora/status
+
+# Response shows detailed state:
+{
+  "authenticated": true,
+  "hasCredentials": true,
+  "authStatus": {
+    "success": true,
+    "timestamp": "2025-07-14T18:25:24.428Z"
+  },
+  "stationCount": 82,
+  "apiStations": 68,
+  "favoriteStations": 0,
+  "bothSources": 14,
+  "cacheAge": "5m ago",
+  "message": "Pandora authenticated - 82 stations (68 from API cached 5m ago, 0 from favorites)"
+}
+
+# Check Spotify status
+curl http://localhost:5005/spotify/status
+
+# Response shows token state:
+{
+  "authenticated": true,
+  "hasTokens": true,
+  "tokenExpired": false,
+  "hasRefreshToken": true,
+  "expiresIn": "45m",
+  "lastAuth": "2025-07-14T18:25:22.831Z",
+  "authAge": "5m ago",
+  "message": "Spotify authenticated (token expires in 45m)"
+}
+```
+
+### Server Summary Script
+
+Monitor the overall server status with the included summary script:
+
+```bash
+# Text output (default)
+./scripts/server-summary.sh localhost 5005
+
+# JSON output for monitoring tools
+./scripts/server-summary.sh localhost 5005 --json | jq
+
+# Example JSON output includes:
+{
+  "server": {
+    "host": "localhost",
+    "port": 5005,
+    "version": "1.6.0",
+    "environment": "development",
+    "started": "2025-07-14T18:25:22.630Z",
+    "uptimeSeconds": 3600
+  },
+  "entities": {
+    "devices": 14,
+    "zones": 11,
+    "presets": { "valid": 133, "total": 133, "awaitingValidation": false },
+    "musicServices": 101,
+    "musicLibrary": { "tracks": 49322, "albums": 3819, "artists": 4621 },
+    "pandoraStations": 82
+  },
+  "readiness": {
+    "discovery": true,
+    "servicesCache": true,
+    "musicLibrary": true,
+    "upnpSubscriptions": true,
+    "topology": true,
+    "allReady": true
+  },
+  "authentication": {
+    "pandora": { /* full status object */ },
+    "spotify": { /* full status object */ }
+  }
+}
+```
+
+The summary script provides:
+- Color-coded authentication states (green=authenticated, yellow=partial, red=failed)
+- Human-readable cache ages and token expiry times
+- Entity counts and system readiness status
+- JSON output with proper ISO 8601 timestamps for integration with monitoring tools
+
+## Utility Scripts
+
+The `scripts/` directory contains helpful utilities:
+
+- **`server-summary.sh`** - Compact server status overview with optional JSON output
+- **`sonosdump.sh`** - Raw device state dump for a single Sonos device
+- **`pandoradump.sh`** - Diagnose ghost Pandora favorites
+- **`spotify-auth-setup.sh`** - Manual Spotify OAuth flow for headless systems
+- **`analyze-content.sh`** - Analyze favorites, presets, and music library
+- **`analyze-infrastructure.sh`** - Detailed device and network analysis
+- **`analyze-build.sh`** - Analyze build configuration and startup state
+- **`analyze-auth-failures.sh`** - Diagnose authentication issues with music services
+- **`sonosdebug.sh`** - Interactive debug control for log levels and categories
 
 ## Credits
 
@@ -417,14 +538,14 @@ This rewrite maintains full API compatibility while modernizing the codebase wit
 - ✅ Apple Music (via iTunes Search API)
 - ✅ Pandora (with account)
 - ✅ Line-In playback
-- ✅ Spotify (Direct playback + OAuth2 search)
+- ✅ Spotify (Direct playback + OAuth2 search) - **NEW in v1.5.0**
 - ❌ SiriusXM (no public API)
 - ❌ Amazon Music (no public API)
 - ❌ Deezer (not implemented)
 
 ## Requirements
 
-- Node.js 20+ 
+- Node.js 18+ (uses native Node.js APIs)
 - Sonos S2 system (S1 not supported)
 - Network access to Sonos devices
 

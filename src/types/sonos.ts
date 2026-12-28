@@ -105,6 +105,7 @@ export interface Config {
     password: string;
     rejectUnauthorized?: boolean;
     trustedNetworks?: string[];
+    trustedProxies?: string[];
   };
   announceVolume?: number;
   voicerss?: string;

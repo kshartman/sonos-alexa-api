@@ -7,7 +7,8 @@
     "username": "admin",
     "password": "changeme",
     "rejectUnauthorized": true,
-    "trustedNetworks": ["192.168.1.0/24", "10.0.0.0/8"]
+    "trustedNetworks": ["192.168.1.0/24", "10.0.0.0/8"],
+    "trustedProxies": []
   },
   
   "tts": {

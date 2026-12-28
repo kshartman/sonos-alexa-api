@@ -10,6 +10,8 @@ import { applicationVersion } from './version.js';
 import { loadConfiguration, formatConfigInfo } from './utils/config-loader.js';
 import { PresetGenerator } from './utils/preset-generator.js';
 import { EventManager } from './utils/event-manager.js';
+import { resolveClient } from './utils/network-utils.js';
+import { authorizeRequest } from './utils/request-auth.js';
 import type { Config } from './types/sonos.js';
 
 // Load configuration from multiple sources
@@ -284,6 +286,9 @@ router.handleRequest = async (req, res) => {
   const url = req.url || '';
   
   if (url === '/events') {
+    const client = resolveClient(req, config.auth?.trustedProxies);
+    if (!authorizeRequest(req, res, client, config.auth)) return;
+
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',

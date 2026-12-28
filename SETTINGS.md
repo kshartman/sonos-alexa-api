@@ -23,7 +23,8 @@ The Sonos Alexa API supports configuration through a `settings.json` file for co
   "username": "your-username",
   "password": "your-password",
   "rejectUnauthorized": true,
-  "trustedNetworks": ["192.168.1.0/24", "10.0.0.0/8"]
+  "trustedNetworks": ["192.168.1.0/24", "10.0.0.0/8"],
+  "trustedProxies": []
 }
 ```
 
@@ -33,7 +34,33 @@ The Sonos Alexa API supports configuration through a `settings.json` file for co
   - When `false`: Authentication headers are ignored even if credentials are configured
 - `trustedNetworks` (array): List of IP addresses or CIDR ranges that bypass authentication
   - Supports individual IPs (e.g., "192.168.1.100") and CIDR notation (e.g., "192.168.1.0/24")
-  - Localhost (127.0.0.1, ::1) is always trusted
+  - Localhost is treated as a proxy, not as a trusted client, so listing it here has no effect
+- `trustedProxies` (array): Reverse proxies whose forwarding headers are believed. Supports IPs and CIDR ranges. Loopback is always included, and entries add to it
+
+#### Reverse proxies
+
+The API needs the real client address to apply `trustedNetworks`:
+
+- A direct connection uses the socket address.
+- A connection from a trusted proxy uses `X-Forwarded-For`, read from right to left and skipping trusted proxies. `X-Real-IP` is used only when `X-Forwarded-For` is absent.
+- If a trusted proxy sends no usable address, or a peer that is not listed sends forwarding headers, a password is required.
+
+A proxy on the same host needs no extra setting. List the proxy in `trustedProxies` (or `AUTH_TRUSTED_PROXIES`) if it runs on another machine, or if the API runs in Docker bridge mode, where the proxy appears as the Docker gateway (often `172.17.0.1`).
+
+Always make the proxy send the client address. For nginx:
+
+```nginx
+location / {
+    proxy_pass http://localhost:5005/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+}
+```
+
+Use `$remote_addr` rather than `$proxy_add_x_forwarded_for`, which keeps whatever the client sent.
+
+**Local scripts:** when authentication is enabled, requests to `http://localhost:5005` need a password, because they cannot be told apart from a proxy that omitted its headers. Send credentials, or use the server's LAN address if it is in `trustedNetworks`. `/health` never needs a password.
 
 ### Text-to-Speech (TTS) Providers
 

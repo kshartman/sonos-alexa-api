@@ -28,7 +28,7 @@ docker run -d \
 ## Available Tags
 
 - `latest` - Latest stable release
-- `v1.8.2`, `v1.8.1`, etc. - Specific version releases
+- `v1.8.3`, `v1.8.2`, etc. - Specific version releases
 
 Docker Hub: `kshartman/sonos-alexa-api`
 
@@ -58,6 +58,7 @@ All configuration can be done via environment variables:
 - `AUTH_PASSWORD` - HTTP Basic Auth password
 - `AUTH_REJECT_UNAUTHORIZED` - Set to "false" to disable auth check
 - `AUTH_TRUSTED_NETWORKS` - Comma-separated list of trusted networks (e.g., "192.168.1.0/24,10.0.0.0/8")
+- `AUTH_TRUSTED_PROXIES` - Comma-separated reverse proxies (IPs or CIDRs) whose forwarding headers are believed. Loopback is always included. See [Reverse proxies](SETTINGS.md#reverse-proxies)
 
 ### TTS Configuration
 - `TTS_PROVIDER` - TTS provider: voicerss, google, or macos
@@ -127,7 +128,7 @@ services:
       - DEFAULT_MUSIC_SERVICE=apple
       - AUTH_USERNAME=${AUTH_USERNAME}
       - AUTH_PASSWORD=${AUTH_PASSWORD}
-      - AUTH_TRUSTED_NETWORKS=192.168.1.0/24,127.0.0.1
+      - AUTH_TRUSTED_NETWORKS=192.168.1.0/24
       - TTS_PROVIDER=google
       - CREATE_DEFAULT_PRESETS=true
     volumes:
@@ -175,6 +176,7 @@ The API requires host networking for SSDP discovery. If you need to use bridge n
 1. Map the API port: `-p 5005:5005`
 2. Set up static discovery by creating a `topology.json` file
 3. Mount it: `-v $(pwd)/topology.json:/app/topology.json`
+4. If a reverse proxy sits in front, add the Docker gateway (often `172.17.0.1`) to `AUTH_TRUSTED_PROXIES`, and do not list Docker networks in `AUTH_TRUSTED_NETWORKS`
 
 Example topology.json:
 ```json
@@ -286,6 +288,7 @@ docker logs -f sonos-api
 1. Always use authentication in production:
    - Set `AUTH_USERNAME` and `AUTH_PASSWORD`
    - Configure `AUTH_TRUSTED_NETWORKS` for internal networks
+   - Configure `AUTH_TRUSTED_PROXIES` if your reverse proxy is not on the same host
 
 2. Use secrets management for sensitive data:
    ```yaml

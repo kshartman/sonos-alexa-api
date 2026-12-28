@@ -474,7 +474,7 @@ curl http://localhost:5005/Bedroom/sleep/1800
 
 4. **Queue-Based URIs**: Some content (playlists, containers) uses queue-based playback
 
-5. **Trusted Networks**: Configure `auth.trustedNetworks` to bypass authentication for specific IPs
+5. **Trusted Networks**: Configure `auth.trustedNetworks` to bypass authentication for specific IPs. Behind a reverse proxy on another host, also set `auth.trustedProxies`
 
 6. **Environment Variables**: 
    - `LOGGER=pino` for production JSON logging

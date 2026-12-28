@@ -1235,7 +1235,7 @@ paths:
                 properties:
                   version:
                     type: string
-                    example: "1.8.2"
+                    example: "1.8.3"
                   timestamp:
                     type: string
                     format: date-time

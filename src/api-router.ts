@@ -1,6 +1,8 @@
 import { IncomingMessage, ServerResponse } from 'http';
 import logger, { loggerType } from './utils/logger.js';
-import { getClientIp, isIpTrusted } from './utils/network-utils.js';
+import { resolveClient } from './utils/network-utils.js';
+import { authorizeRequest } from './utils/request-auth.js';
+import { redactConfig } from './utils/redact-config.js';
 import { getErrorMessage, getErrorStatus, errorMessageIncludes } from './utils/error-helper.js';
 import type { SonosDiscovery } from './discovery.js';
 import type { SonosDevice } from './sonos-device.js';
@@ -376,78 +378,16 @@ export class ApiRouter {
     const { method, url } = req;
     const [path, queryString] = (url || '/').split('?');
     const queryParams = new URLSearchParams(queryString || '');
-    const clientIp = getClientIp(req);
+    const client = resolveClient(req, this.config.auth?.trustedProxies);
     
-    debugManager.info('api', `${method} ${path}`, { ip: clientIp });
+    debugManager.info('api', `${method} ${path}`, { ip: client.ip });
 
     // Enable CORS
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Content-Type', 'application/json');
     
-    // Skip auth for specific endpoints
-    const authExemptPaths = ['/spotify/callback', '/health'];
-    const isAuthExempt = authExemptPaths.some(exempt => path === exempt);
-    
-    // Basic auth check if configured
-    if (this.config.auth && this.config.auth.username && this.config.auth.password && !isAuthExempt) {
-      // Skip auth check if rejectUnauthorized is false
-      if (this.config.auth.rejectUnauthorized === false) {
-        debugManager.debug('api', 'Auth configured but rejectUnauthorized=false, skipping auth check');
-      } else {
-        // Check if client IP is in trusted networks
-        const clientIp = getClientIp(req);
-        const trustedNetworks = this.config.auth.trustedNetworks || [];
-        
-        if (isIpTrusted(clientIp, trustedNetworks)) {
-          debugManager.debug('api', `Skipping auth for trusted IP: ${clientIp}`);
-        } else {
-          // Require authentication for untrusted IPs
-          const authHeader = req.headers.authorization;
-          
-          if (!authHeader || !authHeader.startsWith('Basic ')) {
-            const clientIp = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket.remoteAddress;
-            debugManager.warn('api', 'Authentication failed', {
-              ip: clientIp,
-              auth: 'missing',
-              path: path
-            });
-            res.statusCode = 401;
-            res.setHeader('WWW-Authenticate', 'Basic realm="Sonos API"');
-            res.end(JSON.stringify({ status: 'error', error: 'Authentication required' }));
-            return;
-          }
-        
-          const base64Credentials = authHeader.split(' ')[1];
-          if (!base64Credentials) {
-            const clientIp = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket.remoteAddress;
-            debugManager.warn('api', 'Authentication failed', {
-              ip: clientIp,
-              auth: 'invalid-header',
-              path: path
-            });
-            res.statusCode = 401;
-            res.end(JSON.stringify({ status: 'error', error: 'Invalid authorization header' }));
-            return;
-          }
-          const credentials = Buffer.from(base64Credentials, 'base64').toString('utf-8');
-          const [username, password] = credentials.split(':');
-        
-          if (username !== this.config.auth.username || password !== this.config.auth.password) {
-            const clientIp = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket.remoteAddress;
-            debugManager.warn('api', 'Authentication failed', {
-              ip: clientIp,
-              user: username,
-              auth: 'invalid-credentials',
-              path: path
-            });
-            res.statusCode = 401;
-            res.end(JSON.stringify({ status: 'error', error: 'Invalid credentials' }));
-            return;
-          }
-        }
-      }
-    }
+    if (!authorizeRequest(req, res, client, this.config.auth)) return;
 
     if (method === 'OPTIONS') {
       res.statusCode = 204;
@@ -1678,14 +1618,14 @@ export class ApiRouter {
   private async getStartupInfo(): Promise<ApiResponse> {
     return {
       status: 200,
-      body: this.startupInfo
+      body: { ...this.startupInfo, config: redactConfig(this.startupInfo.config) }
     };
   }
   
   private async getStartupConfig(): Promise<ApiResponse> {
     return {
       status: 200,
-      body: this.startupInfo.config
+      body: redactConfig(this.startupInfo.config)
     };
   }
   

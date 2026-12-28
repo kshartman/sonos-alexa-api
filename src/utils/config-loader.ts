@@ -3,6 +3,7 @@ import logger, { loggerType } from './logger.js';
 import { applicationVersion } from '../version.js';
 import type { Config, WebhookConfig } from '../types/sonos.js';
 import { maxEntityExpansions } from './xml-entity-limits.js';
+import { findInvalidNetworks } from './network-utils.js';
 
 /**
  * Usual debug categories for balanced debugging output
@@ -134,8 +135,19 @@ export function loadConfiguration(): ConfigLoadResult {
     if (process.env.AUTH_TRUSTED_NETWORKS) {
       config.auth.trustedNetworks = parseArrayEnv(process.env.AUTH_TRUSTED_NETWORKS);
     }
+    if (process.env.AUTH_TRUSTED_PROXIES) {
+      config.auth.trustedProxies = parseArrayEnv(process.env.AUTH_TRUSTED_PROXIES);
+    }
   }
   
+  const invalidNetworks = findInvalidNetworks([
+    ...(config.auth?.trustedNetworks || []),
+    ...(config.auth?.trustedProxies || [])
+  ]);
+  if (invalidNetworks.length > 0) {
+    logger.warn(`Ignoring invalid auth network entries: ${invalidNetworks.join(', ')}`);
+  }
+
   // TTS configuration
   if (process.env.TTS_PROVIDER || process.env.TTS_LANG || process.env.TTS_VOICE) {
     config.tts = config.tts || {};
@@ -289,7 +301,7 @@ function getEnvironmentOverrides(): string[] {
     'NODE_ENV', 'LOGGER', 'TTS_HOST_IP', 'BUILD_SOURCE_DATE',
     'HOST', 'PORT', 'ANNOUNCE_VOLUME',
     'LOG_LEVEL', 'DEBUG_LEVEL', 'DEBUG_CATEGORIES',
-    'AUTH_USERNAME', 'AUTH_PASSWORD', 'AUTH_REJECT_UNAUTHORIZED', 'AUTH_TRUSTED_NETWORKS',
+    'AUTH_USERNAME', 'AUTH_PASSWORD', 'AUTH_REJECT_UNAUTHORIZED', 'AUTH_TRUSTED_NETWORKS', 'AUTH_TRUSTED_PROXIES',
     'TTS_PROVIDER', 'TTS_LANG', 'TTS_VOICE', 'TTS_ENDPOINT', 'TTS_API_KEY',
     'TTS_MACOS_VOICE', 'TTS_MACOS_RATE',
     'DEFAULT_ROOM', 'DEFAULT_SERVICE',

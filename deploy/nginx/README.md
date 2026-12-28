@@ -83,3 +83,6 @@ proxy_pass_header Authorization;
 4. Keep security headers enabled
 5. Use the API's built-in authentication
 6. Monitor access logs for suspicious activity
+
+### Client address
+The examples send `X-Forwarded-For $remote_addr`, which replaces anything the client supplied. If nginx runs on a different host from the API, add its address to `AUTH_TRUSTED_PROXIES`. See [Reverse proxies](../../SETTINGS.md#reverse-proxies).

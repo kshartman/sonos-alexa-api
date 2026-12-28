@@ -4,7 +4,7 @@ A modern, high-performance HTTP API for controlling Sonos speakers, designed for
 
 This is a complete TypeScript rewrite of the original [node-sonos-http-api](https://github.com/jishi/node-sonos-http-api), focused on speed, reliability, and minimal dependencies.
 
-**Version 1.8.2** fixes a regression the 1.8.1 security update introduced: the music services cache failed to parse and came back empty, breaking Spotify account resolution. Note that v1.8.0 changed the published image's runtime uid/gid — see [Container User](DOCKER.md#container-user) if you bind-mount a data directory.
+**Version 1.8.3** is a security release that fixes an authentication bypass and a file disclosure. Upgrade now, and see the [release notes](releases/RELEASE_NOTES_1.8.3.md) first if you use a reverse proxy. Note that v1.8.0 changed the published image's runtime uid/gid — see [Container User](DOCKER.md#container-user) if you bind-mount a data directory.
 
 ## Key Features
 
@@ -45,7 +45,13 @@ Typical response times:
 - Music search: <200ms
 - Group operations: <150ms
 
-## What's New in v1.8.2
+## What's New in v1.8.3
+
+- **Security** - Fixes an authentication bypass, a file disclosure and secrets shown in debug output. Upgrade, then change your stored credentials
+- **Trusted proxies** - New `AUTH_TRUSTED_PROXIES` setting for reverse proxies on another host or in Docker bridge mode
+- **Localhost needs a password** - When authentication is on, `localhost` requests are no longer trusted automatically
+
+### v1.8.2
 
 - **Services cache fixed** - 1.8.1's entity-expansion limits missed one XML parser, so the music services list failed to parse on every device and the cache came back empty. Spotify account resolution was the visible casualty. All parsers are now built through a single factory that makes the limits impossible to omit
 - **Honest failure logging** - a services refresh that gets nothing from any device now logs an error with per-device causes instead of a bare warning followed by a success message
@@ -79,7 +85,7 @@ docker run -d \
   --name sonos-alexa-api \
   --network host \
   -e DEFAULT_ROOM="Living Room" \
-  kshartman/sonos-alexa-api:v1.8.2
+  kshartman/sonos-alexa-api:v1.8.3
 
 # Or using Docker Compose (recommended)
 curl -O https://raw.githubusercontent.com/kshartman/sonos-alexa-api/main/docker-compose.example.yml
@@ -136,6 +142,7 @@ LOGGER=winston                    # winston or pino
 AUTH_USERNAME=admin
 AUTH_PASSWORD=secret
 AUTH_TRUSTED_NETWORKS=192.168.1.0/24
+# AUTH_TRUSTED_PROXIES=10.0.0.5   # Only for a reverse proxy on another host or in Docker bridge mode
 
 # Defaults
 DEFAULT_ROOM=LivingRoom
@@ -220,7 +227,8 @@ For reference, the settings.json format is:
     "username": "admin",
     "password": "secret",
     "rejectUnauthorized": true,
-    "trustedNetworks": ["192.168.1.0/24"]
+    "trustedNetworks": ["192.168.1.0/24"],
+    "trustedProxies": []
   },
   
   "tts": {
@@ -310,6 +318,7 @@ location /spotify/callback {
     proxy_pass http://localhost:5005;
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
 }
 ```
 
@@ -488,7 +497,7 @@ Monitor the overall server status with the included summary script:
   "server": {
     "host": "localhost",
     "port": 5005,
-    "version": "1.8.2",
+    "version": "1.8.3",
     "environment": "development",
     "started": "2025-07-14T18:25:22.630Z",
     "uptimeSeconds": 3600

@@ -1,78 +1,116 @@
-import { IncomingMessage } from 'http';
+import type { IncomingMessage } from 'http';
+import { BlockList, isIP } from 'net';
 
-/**
- * Check if an IP address is within a CIDR range
- */
-function isIpInCidr(ip: string, cidr: string): boolean {
-  const [range, bits = '32'] = cidr.split('/');
-  const mask = ~(2 ** (32 - parseInt(bits)) - 1);
-  
-  const ipNum = ipToNumber(ip);
-  const rangeNum = ipToNumber(range || '');
-  
-  return (ipNum & mask) === (rangeNum & mask);
+const LOOPBACK_PROXIES = ['127.0.0.0/8', '::1'];
+const FORWARDING_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded'];
+
+export interface ClientIdentity {
+  /** Resolved client address, or the socket peer when the client is unknown. For logs. */
+  ip: string;
+  /** Whether the address is reliable enough to be matched against trusted networks. */
+  verified: boolean;
+}
+
+interface ParsedNetwork {
+  address: string;
+  prefix: number;
+  family: 'ipv4' | 'ipv6';
 }
 
 /**
- * Convert IP address to number
+ * Validates an address and returns it in canonical form, with IPv4-mapped IPv6
+ * reduced to plain IPv4. Returns null for anything that is not an IP address.
  */
-function ipToNumber(ip: string): number {
-  const parts = ip.split('.');
-  return parts.reduce((acc, part, i) => acc + (parseInt(part) << (8 * (3 - i))), 0);
+function normalizeIp(raw: string): string | null {
+  const address = raw.trim().split('%')[0] || '';
+  const version = isIP(address);
+  if (version === 0) return null;
+  if (version === 4) return address;
+
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+  if (!mapped) return canonical;
+
+  const high = parseInt(mapped[1] as string, 16);
+  const low = parseInt(mapped[2] as string, 16);
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+}
+
+function parseNetwork(network: string): ParsedNetwork | null {
+  const [rawAddress = '', rawPrefix, ...rest] = network.trim().split('/');
+  const address = normalizeIp(rawAddress);
+  if (!address || rest.length > 0) return null;
+
+  const family = isIP(address) === 4 ? 'ipv4' : 'ipv6';
+  const maxPrefix = family === 'ipv4' ? 32 : 128;
+  if (rawPrefix === undefined) return { address, prefix: maxPrefix, family };
+  if (!/^\d{1,3}$/.test(rawPrefix)) return null;
+
+  const prefix = parseInt(rawPrefix, 10);
+  return prefix <= maxPrefix ? { address, prefix, family } : null;
+}
+
+/** Returns the entries that are neither an IP address nor a valid CIDR range. */
+export function findInvalidNetworks(networks: string[]): string[] {
+  return networks.filter(network => parseNetwork(network) === null);
+}
+
+/** Checks whether an IP address falls inside any of the given addresses or CIDR ranges. */
+export function isIpTrusted(ip: string, networks: string[]): boolean {
+  const address = normalizeIp(ip);
+  if (!address) return false;
+  const family = isIP(address) === 4 ? 'ipv4' : 'ipv6';
+
+  return networks.some(entry => {
+    const network = parseNetwork(entry);
+    if (!network || network.family !== family) return false;
+    const range = new BlockList();
+    range.addSubnet(network.address, network.prefix, network.family);
+    return range.check(address, family);
+  });
+}
+
+function headerValue(req: IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value.join(',') : value;
 }
 
 /**
- * Get client IP from request, handling proxies
+ * Finds the client named by a trusted proxy. Reads X-Forwarded-For from the right,
+ * because only the entries appended by trusted proxies can be believed. Returns null
+ * when the headers do not identify a client.
  */
-export function getClientIp(req: IncomingMessage): string {
-  // Check X-Forwarded-For header (from nginx proxy)
-  const forwardedFor = req.headers['x-forwarded-for'];
-  if (forwardedFor) {
-    // Take the first IP if there are multiple
-    const ips = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor;
-    if (ips) {
-      const parts = ips.split(',');
-      return parts[0] ? parts[0].trim() : '';
-    }
-    return '';
+function readForwardedClient(req: IncomingMessage, proxies: string[]): string | null {
+  const forwardedFor = headerValue(req, 'x-forwarded-for');
+  const hops = forwardedFor === undefined
+    ? [headerValue(req, 'x-real-ip') ?? '']
+    : forwardedFor.split(',').reverse();
+
+  for (const hop of hops) {
+    const address = normalizeIp(hop);
+    if (!address) return null;
+    if (!isIpTrusted(address, proxies)) return address;
   }
-  
-  // Check X-Real-IP header (from nginx proxy)
-  const realIp = req.headers['x-real-ip'];
-  if (realIp) {
-    return Array.isArray(realIp) ? (realIp[0] || '') : realIp;
-  }
-  
-  // Fall back to socket address
-  return req.socket.remoteAddress || '';
+  return null;
 }
 
 /**
- * Check if an IP is in any of the trusted networks
+ * Resolves the client behind a request. Loopback is always treated as a proxy, so a
+ * proxy on the same host that omits its headers can never pass for a local client.
+ * A peer that is not a trusted proxy but sends forwarding headers is left unverified:
+ * it may be a proxy missing from the configuration, whose own address says nothing
+ * about the real client.
  */
-export function isIpTrusted(ip: string, trustedNetworks: string[]): boolean {
-  // Handle IPv6 mapped IPv4 addresses (::ffff:192.168.1.1)
-  const cleanIp = ip.includes('::ffff:') ? ip.replace('::ffff:', '') : ip;
-  
-  // Always trust localhost
-  if (cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === 'localhost') {
-    return true;
+export function resolveClient(req: IncomingMessage, trustedProxies: string[] = []): ClientIdentity {
+  const peer = normalizeIp(req.socket.remoteAddress || '');
+  if (!peer) return { ip: 'unknown', verified: false };
+
+  const proxies = [...LOOPBACK_PROXIES, ...trustedProxies];
+  if (!isIpTrusted(peer, proxies)) {
+    const isForwarded = FORWARDING_HEADERS.some(name => req.headers[name] !== undefined);
+    return { ip: peer, verified: !isForwarded };
   }
-  
-  // Check against trusted networks
-  for (const network of trustedNetworks) {
-    if (network.includes('/')) {
-      // CIDR notation
-      if (isIpInCidr(cleanIp, network)) {
-        return true;
-      }
-    } else {
-      // Single IP
-      if (cleanIp === network) {
-        return true;
-      }
-    }
-  }
-  
-  return false;
+
+  const client = readForwardedClient(req, proxies);
+  return client ? { ip: client, verified: true } : { ip: peer, verified: false };
 }

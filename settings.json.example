@@ -15,9 +15,10 @@
     "_comment_trustedNetworks": "IPs/networks that bypass auth. Supports CIDR notation.",
     "trustedNetworks": [
       "192.168.1.0/24",
-      "10.0.0.0/24",
-      "127.0.0.1"
-    ]
+      "10.0.0.0/24"
+    ],
+    "_comment_trustedProxies": "Reverse proxies whose X-Forwarded-For is believed. Loopback is always included.",
+    "trustedProxies": []
   },
   
   "voicerss": "your-voicerss-api-key",

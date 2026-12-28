@@ -1,6 +1,6 @@
 {
   "name": "sonos-alexa-api",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Modern, fast HTTP API for Sonos speakers with Alexa skill compatibility",
   "author": "Shane Hartman <shartman@nx.bogometer.com> and Claude (Anthropic)",
   "license": "MIT",
@@ -40,7 +40,7 @@
     "lint": "eslint src/",
     "test": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts",
     "test:log": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts --log --debug",
-    "test:unit": "npm run build && for file in test/unit/*-tests.ts; do echo \"Running $file...\"; NODE_ENV=test NODE_OPTIONS=\"--openssl-legacy-provider\" LOG_LEVEL=silent NO_SCHEDULER=true timeout 10 npx tsx --test --test-reporter=spec \"$file\" || echo \"Test $file failed or timed out\"; done",
+    "test:unit": "npm run build && failed=0; for file in test/unit/*-tests.ts; do echo \"Running $file...\"; NODE_ENV=test NODE_OPTIONS=\"--openssl-legacy-provider\" LOG_LEVEL=silent NO_SCHEDULER=true timeout 10 npx tsx --test --test-reporter=spec \"$file\" || { echo \"Test $file failed or timed out\"; failed=1; }; done; exit $failed",
     "test:integration": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/run-tests.ts -- integration/**/*-tests.ts",
     "test:coverage": "npm run build && NODE_OPTIONS=\"--openssl-legacy-provider\" tsx test/check-coverage.ts",
     "test:list": "tsx test/list-tests.ts",

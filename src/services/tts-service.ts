@@ -253,6 +253,11 @@ export class TTSService {
    * @returns Buffer containing the audio data or null if not found
    */
   async serveTTSFile(filename: string): Promise<Buffer | null> {
+    if (!/^[0-9a-f]{32}\.mp3$/.test(filename)) {
+      logger.warn('Rejected invalid TTS filename');
+      return null;
+    }
+
     const filePath = path.join(this.cacheDir, filename);
     
     try {
